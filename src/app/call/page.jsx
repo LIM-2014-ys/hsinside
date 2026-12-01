@@ -15,6 +15,10 @@ export default function StandaloneGroupCallPage() {
   const [callId, setCallId] = useState('');
   const [callTitle, setCallTitle] = useState('');
   const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [isHost, setIsHost] = useState(false);
+
+  // 🔗 초대 링크(?룸번호) 검증 후 띄울 확인 팝업 상태: { id, title } | null
+  const [inviteConfirmRoom, setInviteConfirmRoom] = useState(null);
 
   // 유저 검색 및 초대 상태
   const [searchQuery, setSearchQuery] = useState('');
@@ -41,17 +45,43 @@ export default function StandaloneGroupCallPage() {
     setTimeout(() => setToast({ type: '', text: '' }), 3500);
   };
 
-  // 1. 로그인 세션 안정적 확인 (onAuthStateChange + getSession 병행)
+  // URL에서 룸번호 추출 헬퍼 (/call?ABC123 또는 /call?room=ABC123)
+  const extractRoomCodeFromUrl = () => {
+    if (typeof window === 'undefined') return null;
+    const rawSearch = window.location.search;
+    if (!rawSearch || rawSearch.length <= 1) return null;
+
+    const params = new URLSearchParams(rawSearch);
+    if (params.get('room')) {
+      return params.get('room').trim().toUpperCase();
+    }
+
+    const firstKey = rawSearch.slice(1).split('&')[0].split('=')[0];
+    return firstKey ? decodeURIComponent(firstKey).trim().toUpperCase() : null;
+  };
+
+  // ✅ DB에서 실제 생성된 유효한 통화방인지 검증하는 함수
+  const verifyRoomExists = useCallback(async (roomCode) => {
+    if (!roomCode) return null;
+    const cleanCode = roomCode.trim().toUpperCase();
+
+    const { data, error } = await supabase
+      .from('voice_call_rooms')
+      .select('id, title, host_id, is_active')
+      .eq('id', cleanCode)
+      .eq('is_active', true)
+      .maybeSingle();
+
+    if (error || !data) {
+      return null;
+    }
+    return data;
+  }, []);
+
+  // 1. 로그인 세션 확인
   useEffect(() => {
     let isMounted = true;
 
-    const params = new URLSearchParams(window.location.search);
-    const roomParam = params.get('room');
-    if (roomParam) {
-      setJoinCodeInput(roomParam);
-    }
-
-    // 인증 상태 구독 (새로고침 시 세션 복구 완료 시점 포착)
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (!isMounted) return;
       if (session?.user) {
@@ -64,7 +94,6 @@ export default function StandaloneGroupCallPage() {
       }
     });
 
-    // 초기 세션 확인 (약간의 지연 허용)
     const checkSession = async () => {
       const { data: { session } } = await supabase.auth.getSession();
       if (!isMounted) return;
@@ -75,7 +104,6 @@ export default function StandaloneGroupCallPage() {
         return;
       }
 
-      // 세션 복구 대기 후 최종 확인
       setTimeout(async () => {
         if (!isMounted) return;
         const { data: { user } } = await supabase.auth.getUser();
@@ -98,6 +126,32 @@ export default function StandaloneGroupCallPage() {
       subscription?.unsubscribe();
     };
   }, [router]);
+
+  // 2. 로그인 완료 후 URL에 ?룸번호 가 있으면 DB 검증 후 팝업 띄우기
+  useEffect(() => {
+    if (!currentUser || loading) return;
+
+    const detectedCode = extractRoomCodeFromUrl();
+    if (!detectedCode) return;
+
+    const checkInvitedRoom = async () => {
+      const validRoom = await verifyRoomExists(detectedCode);
+      if (!validRoom) {
+        showToast('존재하지 않거나 이미 종료된 통화방입니다.', 'error');
+        window.history.replaceState({}, '', '/call');
+        router.replace('/call');
+        return;
+      }
+
+      // 유효한 방이면 실제 통화방 이름을 담아 확인 팝업 표시
+      setInviteConfirmRoom({
+        id: validRoom.id,
+        title: validRoom.title,
+      });
+    };
+
+    checkInvitedRoom();
+  }, [currentUser, loading, verifyRoomExists, router]);
 
   // 통화 시간 타이머
   useEffect(() => {
@@ -132,7 +186,11 @@ export default function StandaloneGroupCallPage() {
   }, []);
 
   // 통화 종료 및 자원 해제
-  const leaveCall = useCallback(() => {
+  const leaveCall = useCallback(async () => {
+    const closingCallId = callId;
+    const amIHost = isHost;
+    const remainingOthers = participants.filter((p) => p.userId !== currentUser?.id).length;
+
     peersRef.current.forEach((_, uid) => closePeer(uid));
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -143,13 +201,25 @@ export default function StandaloneGroupCallPage() {
       supabase.removeChannel(channelRef.current);
       channelRef.current = null;
     }
+
+    // 방장이 나가거나 마지막 남은 사람이 나가면 방 비활성화 (재입장 차단)
+    if (closingCallId && (amIHost || remainingOthers === 0)) {
+      await supabase
+        .from('voice_call_rooms')
+        .update({ is_active: false })
+        .eq('id', closingCallId);
+    }
+
     setParticipants([]);
     setIsMuted(false);
     setHasMic(true);
+    setIsHost(false);
+    setCallId('');
+    setCallTitle('');
     setViewMode('lobby');
     window.history.replaceState({}, '', '/call');
     showToast('통화가 종료되었습니다.', 'error');
-  }, [closePeer]);
+  }, [callId, isHost, participants, currentUser, closePeer]);
 
   // 언마운트 시 정리
   useEffect(() => {
@@ -226,7 +296,7 @@ export default function StandaloneGroupCallPage() {
     [closePeer]
   );
 
-  // 2. /api/push 로 통화 초대 알림 일괄 발송
+  // /api/push 로 통화 초대 알림 발송 (URL: /call?룸번호)
   const sendCallPushNotifications = async (targetRoomId, roomTitleText, targets) => {
     if (!targets || targets.length === 0 || !currentUser) return;
 
@@ -235,7 +305,7 @@ export default function StandaloneGroupCallPage() {
       currentUser.user_metadata?.nickname ||
       '누군가';
 
-    const callUrl = `/call?room=${targetRoomId}`;
+    const callUrl = `/call?${targetRoomId}`;
 
     await Promise.allSettled(
       targets
@@ -258,7 +328,7 @@ export default function StandaloneGroupCallPage() {
   };
 
   // 3. 통화방 입장 및 WebRTC Mesh 연결 시작
-  const enterCallRoom = async (targetRoomId, roomTitleText, inviteesToNotify = []) => {
+  const enterCallRoom = async (targetRoomId, roomTitleText, inviteesToNotify = [], createdAsHost = false) => {
     if (!currentUser || !targetRoomId.trim()) return;
 
     let micAvailable = false;
@@ -301,13 +371,15 @@ export default function StandaloneGroupCallPage() {
 
     setHasMic(micAvailable);
     setIsMuted(!micAvailable);
+    setIsHost(createdAsHost);
 
-    const cleanRoomId = targetRoomId.trim();
+    const cleanRoomId = targetRoomId.trim().toUpperCase();
     const finalTitle = roomTitleText.trim() || `통화방 #${cleanRoomId}`;
     setCallId(cleanRoomId);
     setCallTitle(finalTitle);
     setViewMode('in-call');
-    window.history.replaceState({}, '', `/call?room=${cleanRoomId}`);
+
+    window.history.replaceState({}, '', `/call?${cleanRoomId}`);
 
     const myName =
       currentUser.user_metadata?.display_name ||
@@ -432,21 +504,78 @@ export default function StandaloneGroupCallPage() {
       });
   };
 
-  // 새 통화방 개설
-  const handleCreateCallRoom = async (e) => {
-    e.preventDefault();
-    const generatedId = Math.random().toString(36).substring(2, 8).toUpperCase();
-    await enterCallRoom(generatedId, callTitle, selectedInvitees);
+  // ✅ 초대 팝업에서 "참여하기" 클릭 시 -> 다시 한 번 활성 여부 확인 후 입장
+  const handleAcceptInvitePopup = async () => {
+    if (!inviteConfirmRoom) return;
+    const targetRoom = inviteConfirmRoom;
+    setInviteConfirmRoom(null);
+
+    const stillValid = await verifyRoomExists(targetRoom.id);
+    if (!stillValid) {
+      showToast('그사이 통화방이 종료되었습니다.', 'error');
+      window.history.replaceState({}, '', '/call');
+      router.replace('/call');
+      return;
+    }
+
+    await enterCallRoom(stillValid.id, stillValid.title, [], false);
   };
 
-  // 기존 코드로 참여
+  // ✅ 초대 팝업에서 "아니요" 클릭 시 -> /call 로비로 이동
+  const handleDeclineInvitePopup = () => {
+    setInviteConfirmRoom(null);
+    setJoinCodeInput('');
+    window.history.replaceState({}, '', '/call');
+    router.replace('/call');
+  };
+
+  // ✅ 새 통화방 개설 (DB에 방 코드 및 제목 등록 후 입장)
+  const handleCreateCallRoom = async (e) => {
+    e.preventDefault();
+    if (!currentUser) return;
+
+    const generatedId = Math.random().toString(36).substring(2, 8).toUpperCase();
+    const myName =
+      currentUser.user_metadata?.display_name ||
+      currentUser.user_metadata?.nickname ||
+      '누군가';
+    const finalTitle = callTitle.trim() || `${myName}님의 음성 통화방`;
+
+    const { error } = await supabase.from('voice_call_rooms').insert([
+      {
+        id: generatedId,
+        title: finalTitle,
+        host_id: currentUser.id,
+        is_active: true,
+      },
+    ]);
+
+    if (error) {
+      console.error('통화방 생성 DB 오류:', error);
+      showToast('통화방 생성에 실패했습니다. (SQL 테이블 설정을 확인해 주세요)', 'error');
+      return;
+    }
+
+    await enterCallRoom(generatedId, finalTitle, selectedInvitees, true);
+  };
+
+  // ✅ 기존 코드로 참여 (생성되지 않은 방은 차단)
   const handleJoinByCode = async (e) => {
     e.preventDefault();
     if (!joinCodeInput.trim()) {
       showToast('통화방 코드를 입력해 주세요.', 'error');
       return;
     }
-    await enterCallRoom(joinCodeInput.trim().toUpperCase(), `통화방 #${joinCodeInput.trim().toUpperCase()}`);
+
+    const code = joinCodeInput.trim().toUpperCase();
+    const validRoom = await verifyRoomExists(code);
+
+    if (!validRoom) {
+      showToast('존재하지 않거나 이미 종료된 통화방입니다.', 'error');
+      return;
+    }
+
+    await enterCallRoom(validRoom.id, validRoom.title, [], false);
   };
 
   // 유저 검색
@@ -487,11 +616,11 @@ export default function StandaloneGroupCallPage() {
     showToast(`${name}님에게 통화 알림을 보냈습니다!`);
   };
 
-  // 초대 링크 복사
+  // 초대 링크 복사 (/call?룸번호 형태)
   const copyInviteLink = () => {
-    const shareUrl = `${window.location.origin}/call?room=${callId}`;
+    const shareUrl = `${window.location.origin}/call?${callId}`;
     navigator.clipboard.writeText(shareUrl);
-    showToast('통화방 초대 링크가 복사되었습니다!');
+    showToast(`초대 링크가 복사되었습니다: ${shareUrl}`);
   };
 
   // 음소거 토글
@@ -541,6 +670,46 @@ export default function StandaloneGroupCallPage() {
         </div>
       )}
 
+      {/* 🔔 초대 링크(?룸번호) 접속 시 실제 통화방 이름을 보여주는 참여 확인 팝업 */}
+      {inviteConfirmRoom && viewMode === 'lobby' && (
+        <div className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-gray-900 border border-white/15 rounded-3xl p-6 w-full max-w-xs text-center space-y-5 shadow-2xl">
+            <div className="w-14 h-14 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center text-2xl mx-auto">
+              📞
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="inline-block px-2.5 py-0.5 bg-emerald-500/20 text-emerald-300 font-extrabold rounded-full text-[10px]">
+                코드: {inviteConfirmRoom.id}
+              </span>
+              <h2 className="font-black text-base text-white break-keep">
+                &ldquo;{inviteConfirmRoom.title}&rdquo;에 참여하시겠습니까?
+              </h2>
+              <p className="text-[11px] text-gray-400 leading-relaxed">
+                참여하기를 누르면 마이크가 연결되며 실시간 음성 통화에 바로 합류합니다.
+              </p>
+            </div>
+
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={handleDeclineInvitePopup}
+                className="flex-1 py-3 bg-white/10 hover:bg-white/20 text-gray-300 font-bold rounded-2xl text-xs transition"
+              >
+                아니요
+              </button>
+              <button
+                type="button"
+                onClick={handleAcceptInvitePopup}
+                className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-2xl text-xs transition shadow-lg shadow-emerald-950/60"
+              >
+                참여하기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 상단 네비게이션 */}
       <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between shrink-0 bg-gray-900/60">
         <div className="flex items-center gap-2">
@@ -576,10 +745,10 @@ export default function StandaloneGroupCallPage() {
               </div>
 
               <div>
-                <label className="block text-[10px] font-bold text-gray-400 mb-1">통화방 제목 (선택)</label>
+                <label className="block text-[10px] font-bold text-gray-400 mb-1">통화방 이름</label>
                 <input
                   type="text"
-                  placeholder="예: 밤샘 작업 수다방"
+                  placeholder="예: 밤샘 작업 수다방 (비워두면 기본 이름 생성)"
                   value={callTitle}
                   onChange={(e) => setCallTitle(e.target.value)}
                   className="w-full px-3.5 py-2.5 bg-gray-800 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
