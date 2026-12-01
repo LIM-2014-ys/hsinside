@@ -56,12 +56,10 @@
 
 /* ================= 헤더 및 모바일/앱 화면 잘림 방지 ================= */
 
-header,
-.sticky.top-0,
-.fixed.top-0 {
-  padding-top: max(env(safe-area-inset-top, 0px), 0px);
-  height: auto !important;
-  min-height: 3.5rem;
+/* 기존 py-3(0.75rem) 여백을 유지하면서 앱 상태바 높이만 추가로 더함 */
+header {
+  padding-top: calc(0.75rem + env(safe-area-inset-top, 0px)) !important;
+  padding-bottom: 0.75rem !important;
 }
 
 @supports (height: 100dvh) {
