@@ -72,35 +72,38 @@ header {
 
 /* ================= 전 페이지 입력창/검색창 모바일 최적화 ================= */
 
-/* 모바일에서 갤러리 검색, 댓글, DM 등 모든 입력창이 16px로 거대해지지 않으면서
-   iOS 줌인(화면 확대 잘림)도 동시에 방지 */
+/* width나 margin을 강제로 건드리지 않고 원래 박스 크기와 버튼 간격을 그대로 유지 */
 @media screen and (max-width: 768px) {
   input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
   textarea,
   select {
     font-size: 16px !important;
-    transform: scale(0.8125); /* 16px * 0.8125 = 시각적 13px 크기 */
-    transform-origin: left center;
-    width: 123.07% !important; /* 축소된 만큼 너비 보정 */
-    margin-right: -23.07%; /* 우측 빈 여백 상쇄 */
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    font-size: 12px !important;
   }
 }
 
-/* ================= 채팅방 제목 전광판(Marquee) 애니메이션 ================= */
+/* ================= 채팅방 제목 편도 전광판(Marquee) 애니메이션 ================= */
 
-@keyframes marqueeSlide {
-  0%, 15% {
+@keyframes marqueeOneWay {
+  0%, 20% {
     transform: translateX(0%);
   }
-  85%, 100% {
-    transform: translateX(calc(-100% + 140px));
+  85% {
+    transform: translateX(calc(-100% + 120px));
+  }
+  85.01%, 100% {
+    transform: translateX(0%);
   }
 }
 
 .animate-marquee-title {
   display: inline-block;
   white-space: nowrap;
-  animation: marqueeSlide 7s ease-in-out infinite alternate;
+  animation: marqueeOneWay 8s linear infinite;
 }
 
 .animate-marquee-title:hover {
