@@ -56,7 +56,6 @@
 
 /* ================= 헤더 및 모바일/앱 화면 잘림 방지 ================= */
 
-/* 기존 py-3(0.75rem) 여백을 유지하면서 앱 상태바 높이만 추가로 더함 */
 header {
   padding-top: calc(0.75rem + env(safe-area-inset-top, 0px)) !important;
   padding-bottom: 0.75rem !important;
@@ -71,10 +70,16 @@ header {
   }
 }
 
+/* 모바일/앱 입력 시 줌인 방지(16px)는 유지하되, 플레이스홀더 글씨는 작고 깔끔하게 복구 */
 @media screen and (max-width: 768px) {
   input,
   textarea,
   select {
     font-size: 16px !important;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    font-size: 12px !important;
   }
 }
