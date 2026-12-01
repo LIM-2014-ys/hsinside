@@ -7,6 +7,9 @@
   html {
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
   }
 
   /* 본문 줄바꿈 및 가로 스크롤 방지 설정 */
@@ -14,6 +17,10 @@
     word-break: keep-all;
     overflow-wrap: break-word;
     overflow-x: hidden;
+    width: 100%;
+    max-width: 100%;
+    min-height: 100vh;
+    min-height: 100dvh;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -49,4 +56,34 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: #d1d5db;
+}
+
+/* ================= 모바일 / 앱 화면 잘림 방지 ================= */
+
+/* 앱(PWA / WebView)에서 fixed inset-0 화면이 상단 상태바·하단 홈바에 잘리는 현상 방지 */
+.fixed.inset-0 {
+  top: env(safe-area-inset-top, 0px) !important;
+  bottom: env(safe-area-inset-bottom, 0px) !important;
+  left: env(safe-area-inset-left, 0px) !important;
+  right: env(safe-area-inset-right, 0px) !important;
+  height: auto !important;
+}
+
+/* 모바일 브라우저 주소창 및 앱 안전 영역을 제외한 실제 높이로 자동 보정 */
+@supports (height: 100dvh) {
+  .h-screen {
+    height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .min-h-screen {
+    min-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+  }
+}
+
+/* 모바일/앱에서 입력창 터치 시 화면 강제 확대(줌인)로 우측 잘리는 현상 방지 */
+@media screen and (max-width: 768px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
 }
