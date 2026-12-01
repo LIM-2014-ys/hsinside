@@ -26,21 +26,13 @@ export const viewport = {
   maximumScale: 1,
   userScalable: false,
   viewportFit: 'cover',
-  interactiveWidget: 'resizes-content', // 키보드 올라올 때 화면 잘림 방지
+  interactiveWidget: 'resizes-content',
 };
 
 export default function RootLayout({ children }) {
   return (
     <html lang="ko">
-      <body
-        style={{
-          paddingTop: 'env(safe-area-inset-top)',
-          paddingBottom: 'env(safe-area-inset-bottom)',
-          paddingLeft: 'env(safe-area-inset-left)',
-          paddingRight: 'env(safe-area-inset-right)',
-        }}
-        className="bg-gray-50 text-gray-900 antialiased min-h-[100dvh] w-full max-w-[100vw] overflow-x-hidden flex flex-col"
-      >
+      <body className="bg-gray-50 text-gray-900 antialiased min-h-[100dvh] w-full max-w-[100vw] overflow-x-hidden flex flex-col">
         <SessionManager>
           <PushInitializer />
           <Header />
