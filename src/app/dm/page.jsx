@@ -195,7 +195,7 @@ export default function DMPage() {
   const [actionMenuMsg, setActionMenuMsg] = useState(null);
 
   const [isMemberListOpen, setIsMemberListOpen] = useState(false);
-  const [isRoomMenuOpen, setIsRoomMenuOpen] = useState(false); // 점 세 개(⋮) 더보기 메뉴 상태
+  const [isRoomMenuOpen, setIsRoomMenuOpen] = useState(false);
 
   const [showMentionMenu, setShowMentionMenu] = useState(false);
   const [mentionSearch, setMentionSearch] = useState('');
@@ -206,6 +206,10 @@ export default function DMPage() {
   const inputRef = useRef(null);
   const fileInputRef = useRef(null);
   const profileCacheRef = useRef(new Map());
+
+  const titleContainerRef = useRef(null);
+  const titleTextRef = useRef(null);
+  const [isTitleOverflowing, setIsTitleOverflowing] = useState(false);
 
   const [showMobileSidebar, setShowMobileSidebar] = useState(true);
   const [toastMsg, setToastMsg] = useState({ type: '', text: '' });
@@ -674,7 +678,6 @@ export default function DMPage() {
           }
         }
       )
-      // 방장이 방을 나가서 chat_rooms 자체가 삭제된 경우 실시간 감지
       .on(
         'postgres_changes',
         { event: 'DELETE', schema: 'public', table: 'chat_rooms' },
@@ -1429,14 +1432,6 @@ export default function DMPage() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="fixed inset-0 z-50 bg-white flex items-center justify-center text-gray-400 font-bold text-xs">
-        💬 DM 로딩 중...
-      </div>
-    );
-  }
-
   const activePartner =
     roomMembers.find((m) => m.user_id !== currentUser?.id)?.profiles ||
     rooms.find((r) => r.id === activeRoom?.id)?.members?.find((m) => m.user_id !== currentUser?.id)?.profiles;
@@ -1445,7 +1440,28 @@ export default function DMPage() {
     ? activeRoom.name
     : activePartner?.display_name || activePartner?.nickname || '상대방';
 
-  const isLongRoomTitle = (activeRoomTitle || '').length >= 12;
+  // 제목이 실제로 영역보다 길어서 잘릴 때만 marquee 활성화
+  useEffect(() => {
+    const checkOverflow = () => {
+      if (titleContainerRef.current && titleTextRef.current) {
+        const containerW = titleContainerRef.current.clientWidth;
+        const textW = titleTextRef.current.scrollWidth;
+        setIsTitleOverflowing(textW > containerW);
+      }
+    };
+
+    checkOverflow();
+    window.addEventListener('resize', checkOverflow);
+    return () => window.removeEventListener('resize', checkOverflow);
+  }, [activeRoomTitle, showMobileSidebar, activeRoom]);
+
+  if (loading) {
+    return (
+      <div className="fixed inset-0 z-50 bg-white flex items-center justify-center text-gray-400 font-bold text-xs">
+        💬 DM 로딩 중...
+      </div>
+    );
+  }
 
   const filteredGroupUsers = availableGroupUsers.filter((u) => {
     const name = u.display_name || u.nickname || '';
@@ -1603,7 +1619,7 @@ export default function DMPage() {
         >
           {activeRoom ? (
             <>
-              {/* 채팅방 상단 헤더 (전광판 제목 + 점 세 개 더보기 메뉴) */}
+              {/* 채팅방 상단 헤더 (편도 전광판 제목 + 점 세 개 더보기 메뉴) */}
               <div className="px-3.5 py-2.5 border-b border-gray-100 flex items-center justify-between gap-2 bg-white shrink-0 relative z-30">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <button
@@ -1618,10 +1634,11 @@ export default function DMPage() {
 
                   <div className="min-w-0 flex-1 overflow-hidden">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <div className="min-w-0 flex-1 overflow-hidden">
+                      <div ref={titleContainerRef} className="min-w-0 flex-1 overflow-hidden">
                         <h2
-                          className={`font-black text-xs text-gray-900 ${
-                            isLongRoomTitle ? 'animate-marquee-title' : 'truncate'
+                          ref={titleTextRef}
+                          className={`font-black text-xs text-gray-900 whitespace-nowrap ${
+                            isTitleOverflowing ? 'animate-marquee-title' : 'truncate'
                           }`}
                         >
                           {activeRoomTitle}
@@ -1659,7 +1676,6 @@ export default function DMPage() {
                     </svg>
                   </button>
 
-                  {/* 점 세 개(⋮) 드롭다운 메뉴: 멤버 수/확인, 초대, 방 삭제/나가기 */}
                   {isRoomMenuOpen && (
                     <>
                       <div
