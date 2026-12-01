@@ -10,30 +10,25 @@ export default function StandaloneGroupCallPage() {
   const [currentUser, setCurrentUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  // 통화방 상태 ('lobby' | 'in-call')
   const [viewMode, setViewMode] = useState('lobby');
   const [callId, setCallId] = useState('');
   const [callTitle, setCallTitle] = useState('');
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [isHost, setIsHost] = useState(false);
 
-  // 🔗 초대 링크(?룸번호) 검증 후 띄울 확인 팝업 상태: { id, title } | null
   const [inviteConfirmRoom, setInviteConfirmRoom] = useState(null);
 
-  // 유저 검색 및 초대 상태
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [selectedInvitees, setSelectedInvitees] = useState([]);
   const [searching, setSearching] = useState(false);
 
-  // 실시간 통화 참여자 및 오디오 상태
   const [participants, setParticipants] = useState([]);
   const [isMuted, setIsMuted] = useState(false);
   const [hasMic, setHasMic] = useState(true);
   const [callDuration, setCallDuration] = useState(0);
   const [toast, setToast] = useState({ type: '', text: '' });
 
-  // WebRTC & Realtime Refs
   const localStreamRef = useRef(null);
   const peersRef = useRef(new Map());
   const remoteAudiosRef = useRef(new Map());
@@ -45,7 +40,6 @@ export default function StandaloneGroupCallPage() {
     setTimeout(() => setToast({ type: '', text: '' }), 3500);
   };
 
-  // URL에서 룸번호 추출 헬퍼 (/call?ABC123 또는 /call?room=ABC123)
   const extractRoomCodeFromUrl = () => {
     if (typeof window === 'undefined') return null;
     const rawSearch = window.location.search;
@@ -60,7 +54,6 @@ export default function StandaloneGroupCallPage() {
     return firstKey ? decodeURIComponent(firstKey).trim().toUpperCase() : null;
   };
 
-  // ✅ DB에서 실제 생성된 유효한 통화방인지 검증하는 함수
   const verifyRoomExists = useCallback(async (roomCode) => {
     if (!roomCode) return null;
     const cleanCode = roomCode.trim().toUpperCase();
@@ -78,7 +71,6 @@ export default function StandaloneGroupCallPage() {
     return data;
   }, []);
 
-  // 1. 로그인 세션 확인
   useEffect(() => {
     let isMounted = true;
 
@@ -127,7 +119,6 @@ export default function StandaloneGroupCallPage() {
     };
   }, [router]);
 
-  // 2. 로그인 완료 후 URL에 ?룸번호 가 있으면 DB 검증 후 팝업 띄우기
   useEffect(() => {
     if (!currentUser || loading) return;
 
@@ -143,7 +134,6 @@ export default function StandaloneGroupCallPage() {
         return;
       }
 
-      // 유효한 방이면 실제 통화방 이름을 담아 확인 팝업 표시
       setInviteConfirmRoom({
         id: validRoom.id,
         title: validRoom.title,
@@ -153,7 +143,6 @@ export default function StandaloneGroupCallPage() {
     checkInvitedRoom();
   }, [currentUser, loading, verifyRoomExists, router]);
 
-  // 통화 시간 타이머
   useEffect(() => {
     if (viewMode !== 'in-call' || participants.length < 2) {
       setCallDuration(0);
@@ -169,7 +158,6 @@ export default function StandaloneGroupCallPage() {
     return `${m}:${s}`;
   };
 
-  // 개별 PeerConnection 정리
   const closePeer = useCallback((targetUserId) => {
     const pc = peersRef.current.get(targetUserId);
     if (pc) {
@@ -185,7 +173,6 @@ export default function StandaloneGroupCallPage() {
     pendingCandidatesRef.current.delete(targetUserId);
   }, []);
 
-  // 통화 종료 및 자원 해제
   const leaveCall = useCallback(async () => {
     const closingCallId = callId;
     const amIHost = isHost;
@@ -202,7 +189,6 @@ export default function StandaloneGroupCallPage() {
       channelRef.current = null;
     }
 
-    // 방장이 나가거나 마지막 남은 사람이 나가면 방 비활성화 (재입장 차단)
     if (closingCallId && (amIHost || remainingOthers === 0)) {
       await supabase
         .from('voice_call_rooms')
@@ -221,7 +207,6 @@ export default function StandaloneGroupCallPage() {
     showToast('통화가 종료되었습니다.', 'error');
   }, [callId, isHost, participants, currentUser, closePeer]);
 
-  // 언마운트 시 정리
   useEffect(() => {
     return () => {
       peersRef.current.forEach((_, uid) => closePeer(uid));
@@ -235,7 +220,6 @@ export default function StandaloneGroupCallPage() {
     };
   }, [closePeer]);
 
-  // RTCPeerConnection 생성
   const getOrCreatePeer = useCallback(
     (targetUserId, myUserId) => {
       if (peersRef.current.has(targetUserId)) {
@@ -296,7 +280,6 @@ export default function StandaloneGroupCallPage() {
     [closePeer]
   );
 
-  // /api/push 로 통화 초대 알림 발송 (URL: /call?룸번호)
   const sendCallPushNotifications = async (targetRoomId, roomTitleText, targets) => {
     if (!targets || targets.length === 0 || !currentUser) return;
 
@@ -327,7 +310,6 @@ export default function StandaloneGroupCallPage() {
     );
   };
 
-  // 3. 통화방 입장 및 WebRTC Mesh 연결 시작
   const enterCallRoom = async (targetRoomId, roomTitleText, inviteesToNotify = [], createdAsHost = false) => {
     if (!currentUser || !targetRoomId.trim()) return;
 
@@ -504,7 +486,6 @@ export default function StandaloneGroupCallPage() {
       });
   };
 
-  // ✅ 초대 팝업에서 "참여하기" 클릭 시 -> 다시 한 번 활성 여부 확인 후 입장
   const handleAcceptInvitePopup = async () => {
     if (!inviteConfirmRoom) return;
     const targetRoom = inviteConfirmRoom;
@@ -521,7 +502,6 @@ export default function StandaloneGroupCallPage() {
     await enterCallRoom(stillValid.id, stillValid.title, [], false);
   };
 
-  // ✅ 초대 팝업에서 "아니요" 클릭 시 -> /call 로비로 이동
   const handleDeclineInvitePopup = () => {
     setInviteConfirmRoom(null);
     setJoinCodeInput('');
@@ -529,7 +509,6 @@ export default function StandaloneGroupCallPage() {
     router.replace('/call');
   };
 
-  // ✅ 새 통화방 개설 (DB에 방 코드 및 제목 등록 후 입장)
   const handleCreateCallRoom = async (e) => {
     e.preventDefault();
     if (!currentUser) return;
@@ -552,14 +531,13 @@ export default function StandaloneGroupCallPage() {
 
     if (error) {
       console.error('통화방 생성 DB 오류:', error);
-      showToast('통화방 생성에 실패했습니다. (SQL 테이블 설정을 확인해 주세요)', 'error');
+      showToast('통화방 생성에 실패했습니다.', 'error');
       return;
     }
 
     await enterCallRoom(generatedId, finalTitle, selectedInvitees, true);
   };
 
-  // ✅ 기존 코드로 참여 (생성되지 않은 방은 차단)
   const handleJoinByCode = async (e) => {
     e.preventDefault();
     if (!joinCodeInput.trim()) {
@@ -578,7 +556,6 @@ export default function StandaloneGroupCallPage() {
     await enterCallRoom(validRoom.id, validRoom.title, [], false);
   };
 
-  // 유저 검색
   const handleSearchUsers = async (e) => {
     e.preventDefault();
     if (!searchQuery.trim() || !currentUser) return;
@@ -600,7 +577,6 @@ export default function StandaloneGroupCallPage() {
     }
   };
 
-  // 초대 목록 토글
   const toggleInvitee = (userObj) => {
     setSelectedInvitees((prev) => {
       const exists = prev.some((u) => u.id === userObj.id);
@@ -609,21 +585,18 @@ export default function StandaloneGroupCallPage() {
     });
   };
 
-  // 통화 중 추가 초대 알림 발송
   const handleInviteMoreInCall = async (userObj) => {
     await sendCallPushNotifications(callId, callTitle, [userObj]);
     const name = userObj.display_name || userObj.nickname || '유저';
     showToast(`${name}님에게 통화 알림을 보냈습니다!`);
   };
 
-  // 초대 링크 복사 (/call?룸번호 형태)
   const copyInviteLink = () => {
     const shareUrl = `${window.location.origin}/call?${callId}`;
     navigator.clipboard.writeText(shareUrl);
-    showToast(`초대 링크가 복사되었습니다: ${shareUrl}`);
+    showToast('초대 링크가 복사되었습니다.');
   };
 
-  // 음소거 토글
   const handleToggleMute = async () => {
     if (!hasMic || !localStreamRef.current || !currentUser) {
       showToast('사용 가능한 마이크가 연결되어 있지 않습니다.', 'error');
@@ -651,18 +624,24 @@ export default function StandaloneGroupCallPage() {
 
   if (loading) {
     return (
-      <div className="fixed inset-0 bg-gray-950 text-gray-400 flex items-center justify-center text-xs font-bold">
+      <div className="fixed inset-0 bg-gray-50 text-gray-500 flex items-center justify-center text-xs font-bold">
         🎙️ 통화 시스템 준비 중...
       </div>
     );
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-gray-950 text-white flex flex-col font-sans text-xs overflow-hidden select-none">
-      {/* 토스트 알림 */}
+    <div
+      style={{
+        paddingTop: 'env(safe-area-inset-top, 0px)',
+        paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+      }}
+      className="fixed inset-0 z-50 bg-gray-50 text-gray-900 flex flex-col font-sans text-xs overflow-hidden select-none"
+    >
       {toast.text && (
         <div
-          className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-2xl text-xs font-bold shadow-xl ${
+          style={{ top: 'calc(env(safe-area-inset-top, 0px) + 1rem)' }}
+          className={`fixed left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-2xl text-xs font-bold shadow-lg ${
             toast.type === 'error' ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'
           }`}
         >
@@ -670,22 +649,22 @@ export default function StandaloneGroupCallPage() {
         </div>
       )}
 
-      {/* 🔔 초대 링크(?룸번호) 접속 시 실제 통화방 이름을 보여주는 참여 확인 팝업 */}
+      {/* 초대 링크(?룸번호) 접속 시 참여 확인 팝업 */}
       {inviteConfirmRoom && viewMode === 'lobby' && (
-        <div className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-gray-900 border border-white/15 rounded-3xl p-6 w-full max-w-xs text-center space-y-5 shadow-2xl">
-            <div className="w-14 h-14 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center text-2xl mx-auto">
+        <div className="fixed inset-0 z-[60] bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-gray-200 rounded-3xl p-6 w-full max-w-xs text-center space-y-5 shadow-2xl">
+            <div className="w-14 h-14 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center text-2xl mx-auto">
               📞
             </div>
 
             <div className="space-y-1.5">
-              <span className="inline-block px-2.5 py-0.5 bg-emerald-500/20 text-emerald-300 font-extrabold rounded-full text-[10px]">
+              <span className="inline-block px-2.5 py-0.5 bg-emerald-50 text-emerald-700 font-extrabold rounded-full text-[10px]">
                 코드: {inviteConfirmRoom.id}
               </span>
-              <h2 className="font-black text-base text-white break-keep">
+              <h2 className="font-black text-base text-gray-900 break-keep">
                 &ldquo;{inviteConfirmRoom.title}&rdquo;에 참여하시겠습니까?
               </h2>
-              <p className="text-[11px] text-gray-400 leading-relaxed">
+              <p className="text-[11px] text-gray-500 leading-relaxed">
                 참여하기를 누르면 마이크가 연결되며 실시간 음성 통화에 바로 합류합니다.
               </p>
             </div>
@@ -694,14 +673,14 @@ export default function StandaloneGroupCallPage() {
               <button
                 type="button"
                 onClick={handleDeclineInvitePopup}
-                className="flex-1 py-3 bg-white/10 hover:bg-white/20 text-gray-300 font-bold rounded-2xl text-xs transition"
+                className="flex-1 py-3 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold rounded-2xl text-xs transition"
               >
                 아니요
               </button>
               <button
                 type="button"
                 onClick={handleAcceptInvitePopup}
-                className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-2xl text-xs transition shadow-lg shadow-emerald-950/60"
+                className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-2xl text-xs transition shadow-sm"
               >
                 참여하기
               </button>
@@ -711,59 +690,57 @@ export default function StandaloneGroupCallPage() {
       )}
 
       {/* 상단 네비게이션 */}
-      <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between shrink-0 bg-gray-900/60">
-        <div className="flex items-center gap-2">
-          <span className="text-lg">🎙️</span>
-          <div>
-            <h1 className="font-black text-sm text-white">그룹 음성 통화</h1>
-            <p className="text-[10px] text-gray-400">
-              {viewMode === 'in-call' ? `방 코드: ${callId}` : 'DM과 별개로 동작하는 실시간 음성 채널'}
+      <div className="px-4 py-3.5 border-b border-gray-200 flex items-center justify-between shrink-0 bg-white">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-lg shrink-0">🎙️</span>
+          <div className="min-w-0">
+            <h1 className="font-black text-sm text-gray-900 truncate">그룹 음성 통화</h1>
+            <p className="text-[10px] text-gray-500 truncate">
+              {viewMode === 'in-call' ? `방 코드: ${callId}` : '실시간 그룹 음성 채널'}
             </p>
           </div>
         </div>
 
         <Link
           href="/"
-          className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-gray-200 rounded-xl font-bold text-[11px] transition"
+          className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl font-bold text-[11px] transition shrink-0"
         >
           홈으로
         </Link>
       </div>
 
-      {/* ================= 1. 로비 화면 (방 개설 / 코드 참여) ================= */}
+      {/* 1. 로비 화면 */}
       {viewMode === 'lobby' && (
-        <div className="flex-1 overflow-y-auto p-5 flex flex-col items-center justify-center">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 flex flex-col items-center justify-center">
           <div className="w-full max-w-md space-y-5">
-            {/* 새 통화방 만들기 카드 */}
             <form
               onSubmit={handleCreateCallRoom}
-              className="bg-gray-900 border border-white/10 rounded-3xl p-5 space-y-4 shadow-xl"
+              className="bg-white border border-gray-200 rounded-3xl p-5 space-y-4 shadow-sm"
             >
               <div className="flex items-center justify-between">
-                <h2 className="font-black text-sm text-emerald-400">📞 새 그룹 통화 시작하기</h2>
+                <h2 className="font-black text-sm text-emerald-700">📞 새 그룹 통화 시작하기</h2>
                 <span className="text-[10px] text-gray-400">알림 자동 발송</span>
               </div>
 
               <div>
-                <label className="block text-[10px] font-bold text-gray-400 mb-1">통화방 이름</label>
+                <label className="block text-[10px] font-bold text-gray-500 mb-1">통화방 이름</label>
                 <input
                   type="text"
-                  placeholder="예: 밤샘 작업 수다방 (비워두면 기본 이름 생성)"
+                  placeholder="통화방 이름 입력 (선택)"
                   value={callTitle}
                   onChange={(e) => setCallTitle(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-gray-800 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3.5 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-900 focus:outline-none focus:border-emerald-500 focus:bg-white"
                 />
               </div>
 
-              {/* 알림 보낼 유저 검색 */}
               <div className="space-y-2">
-                <label className="block text-[10px] font-bold text-gray-400">
+                <label className="block text-[10px] font-bold text-gray-500">
                   푸시 알림으로 초대할 친구 검색 ({selectedInvitees.length}명 선택됨)
                 </label>
                 <div className="flex gap-1.5">
                   <input
                     type="text"
-                    placeholder="닉네임으로 검색..."
+                    placeholder="닉네임 검색"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     onKeyDown={(e) => {
@@ -772,19 +749,18 @@ export default function StandaloneGroupCallPage() {
                         handleSearchUsers(e);
                       }
                     }}
-                    className="flex-1 px-3 py-2 bg-gray-800 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                    className="flex-1 px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-900 focus:outline-none focus:border-emerald-500 focus:bg-white"
                   />
                   <button
                     type="button"
                     onClick={handleSearchUsers}
                     disabled={searching}
-                    className="px-3.5 py-2 bg-white/10 hover:bg-white/20 rounded-xl font-bold text-xs transition"
+                    className="px-3.5 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl font-bold text-xs transition shrink-0"
                   >
                     {searching ? '...' : '검색'}
                   </button>
                 </div>
 
-                {/* 선택된 초대자 뱃지 */}
                 {selectedInvitees.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     {selectedInvitees.map((u) => {
@@ -793,7 +769,7 @@ export default function StandaloneGroupCallPage() {
                         <span
                           key={u.id}
                           onClick={() => toggleInvitee(u)}
-                          className="px-2.5 py-1 bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 rounded-full text-[10px] font-bold cursor-pointer hover:bg-rose-600/30 hover:border-rose-500/40 hover:text-rose-200 transition"
+                          className="px-2.5 py-1 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-full text-[10px] font-bold cursor-pointer hover:bg-rose-50 hover:border-rose-200 hover:text-rose-600 transition"
                         >
                           @{name} ✕
                         </span>
@@ -802,9 +778,8 @@ export default function StandaloneGroupCallPage() {
                   </div>
                 )}
 
-                {/* 검색 결과 목록 */}
                 {searchResults.length > 0 && (
-                  <div className="max-h-36 overflow-y-auto space-y-1.5 bg-gray-950/60 p-2 rounded-2xl border border-white/5">
+                  <div className="max-h-36 overflow-y-auto space-y-1.5 bg-gray-50 p-2 rounded-2xl border border-gray-200">
                     {searchResults.map((u) => {
                       const name = u.display_name || u.nickname || '익명';
                       const isSelected = selectedInvitees.some((item) => item.id === u.id);
@@ -813,16 +788,16 @@ export default function StandaloneGroupCallPage() {
                           key={u.id}
                           onClick={() => toggleInvitee(u)}
                           className={`p-2 rounded-xl flex items-center justify-between cursor-pointer transition ${
-                            isSelected ? 'bg-emerald-600/25 border border-emerald-500/40' : 'hover:bg-white/5'
+                            isSelected ? 'bg-emerald-50 border border-emerald-200' : 'hover:bg-white'
                           }`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
-                            <div className="w-6 h-6 rounded-full bg-emerald-700 flex items-center justify-center font-black text-[10px] shrink-0">
+                            <div className="w-6 h-6 rounded-full bg-emerald-600 text-white flex items-center justify-center font-black text-[10px] shrink-0">
                               {name[0]}
                             </div>
-                            <span className="font-bold text-xs truncate">{name}</span>
+                            <span className="font-bold text-xs text-gray-900 truncate">{name}</span>
                           </div>
-                          <span className="text-[10px] font-bold text-emerald-400">
+                          <span className="text-[10px] font-bold text-emerald-600">
                             {isSelected ? '✓ 선택됨' : '+ 초대'}
                           </span>
                         </div>
@@ -834,29 +809,28 @@ export default function StandaloneGroupCallPage() {
 
               <button
                 type="submit"
-                className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-2xl text-xs transition shadow-lg shadow-emerald-950/50"
+                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-2xl text-xs transition shadow-sm"
               >
                 🎙️ 통화방 열고 알림 보내기
               </button>
             </form>
 
-            {/* 코드로 기존 통화방 합류 카드 */}
             <form
               onSubmit={handleJoinByCode}
-              className="bg-gray-900/70 border border-white/10 rounded-3xl p-5 space-y-3"
+              className="bg-white border border-gray-200 rounded-3xl p-5 space-y-3 shadow-sm"
             >
-              <h2 className="font-black text-xs text-gray-300">🔑 초대 코드로 바로 합류하기</h2>
+              <h2 className="font-black text-xs text-gray-700">🔑 초대 코드로 합류하기</h2>
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="6자리 방 코드 입력 (예: A1B2C3)"
+                  placeholder="방 코드 6자리 입력"
                   value={joinCodeInput}
                   onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                  className="flex-1 px-3.5 py-2.5 bg-gray-800 border border-white/10 rounded-xl text-xs text-white uppercase tracking-wider focus:outline-none focus:border-sky-500"
+                  className="flex-1 px-3.5 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-900 uppercase tracking-wider focus:outline-none focus:border-sky-500 focus:bg-white"
                 />
                 <button
                   type="submit"
-                  className="px-4 py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-black rounded-xl text-xs transition shrink-0"
+                  className="px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-black rounded-xl text-xs transition shrink-0"
                 >
                   참여
                 </button>
@@ -866,35 +840,33 @@ export default function StandaloneGroupCallPage() {
         </div>
       )}
 
-      {/* ================= 2. 실시간 그룹 통화방 화면 ================= */}
+      {/* 2. 실시간 그룹 통화방 화면 */}
       {viewMode === 'in-call' && (
-        <div className="flex-1 flex flex-col justify-between p-5 overflow-hidden">
-          {/* 상단 방 상태 바 */}
-          <div className="flex items-center justify-between bg-gray-900 border border-white/10 rounded-2xl px-4 py-3">
-            <div>
+        <div className="flex-1 flex flex-col justify-between p-4 sm:p-5 overflow-hidden">
+          <div className="flex items-center justify-between bg-white border border-gray-200 rounded-2xl px-4 py-3 gap-2 shadow-xs">
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                <h2 className="font-black text-sm text-white">{callTitle}</h2>
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping shrink-0" />
+                <h2 className="font-black text-sm text-gray-900 truncate">{callTitle}</h2>
               </div>
-              <p className="text-[10px] text-gray-400 mt-0.5">
-                초대 코드: <strong className="text-emerald-400">{callId}</strong> · 참여 {participants.length}명
+              <p className="text-[10px] text-gray-500 mt-0.5 truncate">
+                초대 코드: <strong className="text-emerald-600">{callId}</strong> · 참여 {participants.length}명
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-extrabold text-emerald-400 mr-1">
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs font-extrabold text-emerald-600 mr-1">
                 {participants.length >= 2 ? formatTime(callDuration) : '대기 중'}
               </span>
               <button
                 onClick={copyInviteLink}
-                className="px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-xl font-bold text-[10.5px] transition"
+                className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl font-bold text-[10.5px] transition"
               >
                 🔗 링크 복사
               </button>
             </div>
           </div>
 
-          {/* 참여자 음성 카드 그리드 */}
           <div className="flex-1 overflow-y-auto py-6 flex items-center justify-center">
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 w-full max-w-xl">
               {participants.map((p) => {
@@ -904,17 +876,17 @@ export default function StandaloneGroupCallPage() {
                     key={p.userId}
                     className={`p-5 rounded-3xl border flex flex-col items-center justify-center space-y-3 transition ${
                       p.isMuted
-                        ? 'bg-gray-900/60 border-white/10 opacity-70'
-                        : 'bg-emerald-950/40 border-emerald-500/40 shadow-lg shadow-emerald-950/30'
+                        ? 'bg-gray-100 border-gray-200 opacity-80'
+                        : 'bg-white border-emerald-300 shadow-md shadow-emerald-100/60'
                     }`}
                   >
                     <div className="relative">
-                      <div className="w-16 h-16 rounded-full bg-emerald-600 flex items-center justify-center text-xl font-black">
+                      <div className="w-16 h-16 rounded-full bg-emerald-600 text-white flex items-center justify-center text-xl font-black">
                         {p.name[0]}
                       </div>
                       <span
-                        className={`absolute -bottom-1 -right-1 w-6 h-6 rounded-full flex items-center justify-center text-xs shadow ${
-                          p.isMuted ? 'bg-rose-600' : 'bg-emerald-500'
+                        className={`absolute -bottom-1 -right-1 w-6 h-6 rounded-full flex items-center justify-center text-xs text-white shadow ${
+                          p.isMuted ? 'bg-rose-500' : 'bg-emerald-500'
                         }`}
                       >
                         {p.isMuted ? '🔇' : '🎙️'}
@@ -922,10 +894,10 @@ export default function StandaloneGroupCallPage() {
                     </div>
 
                     <div className="text-center">
-                      <div className="font-bold text-xs truncate max-w-[120px]">
-                        {p.name} {isMe && <span className="text-emerald-400">(나)</span>}
+                      <div className="font-bold text-xs text-gray-900 truncate max-w-[120px]">
+                        {p.name} {isMe && <span className="text-emerald-600">(나)</span>}
                       </div>
-                      <div className="text-[10px] text-gray-400 mt-0.5">
+                      <div className="text-[10px] text-gray-500 mt-0.5">
                         {p.isMuted ? (isMe && !hasMic ? '듣기 전용' : '음소거됨') : '음성 연결됨'}
                       </div>
                     </div>
@@ -935,12 +907,11 @@ export default function StandaloneGroupCallPage() {
             </div>
           </div>
 
-          {/* 통화 중 추가 유저 푸시 알림 초대 바 */}
-          <div className="max-w-xl w-full mx-auto mb-4 bg-gray-900/90 border border-white/10 rounded-2xl p-3 space-y-2">
+          <div className="max-w-xl w-full mx-auto mb-4 bg-white border border-gray-200 rounded-2xl p-3 space-y-2 shadow-xs">
             <div className="flex gap-1.5">
               <input
                 type="text"
-                placeholder="통화 중 추가 초대할 닉네임 검색..."
+                placeholder="추가 초대할 닉네임 검색"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -949,12 +920,12 @@ export default function StandaloneGroupCallPage() {
                     handleSearchUsers(e);
                   }
                 }}
-                className="flex-1 px-3 py-1.5 bg-gray-800 border border-white/10 rounded-xl text-xs text-white focus:outline-none"
+                className="flex-1 px-3 py-1.5 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-900 focus:outline-none focus:bg-white"
               />
               <button
                 type="button"
                 onClick={handleSearchUsers}
-                className="px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-xl font-bold text-[11px]"
+                className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl font-bold text-[11px] shrink-0"
               >
                 검색
               </button>
@@ -969,7 +940,7 @@ export default function StandaloneGroupCallPage() {
                       key={u.id}
                       type="button"
                       onClick={() => handleInviteMoreInCall(u)}
-                      className="px-2.5 py-1 bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/30 rounded-full text-[10.5px] font-bold text-emerald-300 shrink-0 transition"
+                      className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-full text-[10.5px] font-bold text-emerald-700 shrink-0 transition"
                     >
                       🔔 {name} 알림 초대
                     </button>
@@ -979,15 +950,14 @@ export default function StandaloneGroupCallPage() {
             )}
           </div>
 
-          {/* 하단 마이크 / 종료 버튼 */}
-          <div className="flex items-center justify-center gap-4 pt-3 border-t border-white/10 shrink-0">
+          <div className="flex items-center justify-center gap-4 pt-3 border-t border-gray-200 bg-white -mx-4 sm:-mx-5 px-4 pb-2 shrink-0">
             <button
               onClick={handleToggleMute}
               disabled={!hasMic}
               className={`px-6 py-3.5 rounded-2xl font-bold text-xs flex items-center gap-2 transition disabled:opacity-40 ${
                 isMuted
                   ? 'bg-amber-400 text-gray-900'
-                  : 'bg-white/15 hover:bg-white/25 text-white'
+                  : 'bg-gray-100 hover:bg-gray-200 text-gray-800'
               }`}
             >
               <span>{isMuted ? '🔇' : '🎙️'}</span>
@@ -996,7 +966,7 @@ export default function StandaloneGroupCallPage() {
 
             <button
               onClick={leaveCall}
-              className="px-6 py-3.5 bg-rose-600 hover:bg-rose-700 text-white font-black rounded-2xl text-xs flex items-center gap-2 transition shadow-lg"
+              className="px-6 py-3.5 bg-rose-600 hover:bg-rose-700 text-white font-black rounded-2xl text-xs flex items-center gap-2 transition shadow-sm"
             >
               <span>📵</span>
               <span>통화 나가기</span>
