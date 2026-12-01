@@ -175,10 +175,10 @@ export default function DMPage() {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [viewportHeight, setViewportHeight] = useState(null);
 
   const [rooms, setRooms] = useState([]);
   const [activeRoom, setActiveRoom] = useState(null);
-
   const [activePresenceUserIds, setActivePresenceUserIds] = useState(new Set());
 
   const [messages, setMessages] = useState([]);
@@ -194,7 +194,9 @@ export default function DMPage() {
   const [editingMsg, setEditingMsg] = useState(null);
   const [actionMenuMsg, setActionMenuMsg] = useState(null);
 
+  // 멤버 목록 & 점 세 개(⋮) 더보기 메뉴 상태
   const [isMemberListOpen, setIsMemberListOpen] = useState(false);
+  const [isRoomMenuOpen, setIsRoomMenuOpen] = useState(false);
 
   const [showMentionMenu, setShowMentionMenu] = useState(false);
   const [mentionSearch, setMentionSearch] = useState('');
@@ -224,6 +226,37 @@ export default function DMPage() {
   const [invitableUsers, setInvitableUsers] = useState([]);
   const [selectedInviteUserIds, setSelectedInviteUserIds] = useState([]);
   const [inviteSearchQuery, setInviteSearchQuery] = useState('');
+
+  // 모바일 뷰포트 리사이즈 & 가상 키보드 대응
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const updateViewport = () => {
+      const vv = window.visualViewport;
+      if (vv) {
+        setViewportHeight(vv.height);
+        window.scrollTo(0, 0);
+      } else {
+        setViewportHeight(window.innerHeight);
+      }
+    };
+
+    updateViewport();
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', updateViewport);
+      window.visualViewport.addEventListener('scroll', updateViewport);
+    }
+    window.addEventListener('resize', updateViewport);
+
+    return () => {
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener('resize', updateViewport);
+        window.visualViewport.removeEventListener('scroll', updateViewport);
+      }
+      window.removeEventListener('resize', updateViewport);
+    };
+  }, []);
 
   const showToast = (text, type = 'error') => {
     setToastMsg({ type, text });
@@ -277,7 +310,7 @@ export default function DMPage() {
     initUser();
   }, [router]);
 
-  // 2. 대화방 목록 경량 로드
+  // 2. 대화방 목록 로드
   const fetchMyRooms = useCallback(async (forceServer = false) => {
     if (!currentUser) return;
 
@@ -388,7 +421,7 @@ export default function DMPage() {
         }
       });
 
-      showToast('캐시를 초기화하고 최신 서버 데이터를 스크랩합니다.', 'success');
+      showToast('캐시를 초기화하고 최신 서버 데이터를 불러옵니다.', 'success');
       fetchMyRooms(true);
       if (activeRoom) {
         loadRoomDetails(activeRoom, true);
@@ -474,6 +507,8 @@ export default function DMPage() {
     setShowMobileSidebar(false);
     setReplyingTo(null);
     setEditingMsg(null);
+    setIsRoomMenuOpen(false);
+    setIsMemberListOpen(false);
     setHasMoreMessages(true);
 
     if (room.members && room.members.length > 0) {
@@ -672,7 +707,6 @@ export default function DMPage() {
           }
         }
       )
-      // 💥 방장이 방을 나가서 chat_rooms 자체가 삭제된 경우 실시간 감지
       .on(
         'postgres_changes',
         { event: 'DELETE', schema: 'public', table: 'chat_rooms' },
@@ -686,6 +720,7 @@ export default function DMPage() {
             setMessages([]);
             setRoomMembers([]);
             setIsMemberListOpen(false);
+            setIsRoomMenuOpen(false);
             setShowMobileSidebar(true);
             showToast('방장이 퇴장하여 대화방이 삭제되었습니다.');
           }
@@ -701,6 +736,7 @@ export default function DMPage() {
               setActiveRoom(null);
               setMessages([]);
               setRoomMembers([]);
+              setIsRoomMenuOpen(false);
               setShowMobileSidebar(true);
               showToast('채팅방에서 퇴장되었습니다.');
               fetchMyRooms(true);
@@ -726,7 +762,6 @@ export default function DMPage() {
 
   const isOwner = activeRoom && currentUser && activeRoom.owner_id === currentUser.id;
 
-  // 🚪 방 나가기 (방장이면 방 자체 삭제, 일반 멤버면 본인만 퇴장)
   const handleLeaveRoom = async () => {
     if (!activeRoom || !currentUser) return;
 
@@ -740,7 +775,6 @@ export default function DMPage() {
 
     try {
       if (isOwner) {
-        // 방장인 경우: chat_rooms 행 자체를 삭제 (ON DELETE CASCADE로 멤버/메시지 일괄 삭제)
         const { error } = await supabase
           .from('chat_rooms')
           .delete()
@@ -750,7 +784,6 @@ export default function DMPage() {
         if (error) throw error;
         showToast('대화방이 삭제되었습니다.', 'success');
       } else {
-        // 일반 멤버인 경우: 퇴장 알림 후 멤버 테이블에서 본인 제거
         const myName =
           currentUser.user_metadata?.display_name ||
           currentUser.user_metadata?.nickname ||
@@ -780,10 +813,11 @@ export default function DMPage() {
       setMessages([]);
       setRoomMembers([]);
       setIsMemberListOpen(false);
+      setIsRoomMenuOpen(false);
       setShowMobileSidebar(true);
     } catch (err) {
       console.error('방 나가기/삭제 오류:', err);
-      showToast('처리 실패: Supabase SQL 설정(CASCADE 및 DELETE 권한)을 확인해 주세요.');
+      showToast('처리 실패: 권한 설정을 확인해 주세요.');
     }
   };
 
@@ -878,7 +912,7 @@ export default function DMPage() {
         if (finalSize < originalSize) {
           const savedPercent = Math.round(((originalSize - finalSize) / originalSize) * 100);
           showToast(
-            `압축 완료! (${formatBytes(originalSize)} → ${formatBytes(finalSize)}, ${savedPercent}% 절감)`,
+            `압축 완료 (${formatBytes(originalSize)} → ${formatBytes(finalSize)}, ${savedPercent}% 절감)`,
             'success'
           );
         } else {
@@ -887,7 +921,7 @@ export default function DMPage() {
       }
     } catch (err) {
       console.error('파일 업로드 오류:', err);
-      showToast('파일 업로드 실패 (SQL 버킷 설정을 확인해 주세요)');
+      showToast('파일 업로드 실패');
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -896,7 +930,7 @@ export default function DMPage() {
 
   const handleDownloadGzippedFile = async (fileUrl, originalFileName) => {
     try {
-      showToast('파일 압축 해제 및 다운로드 중...', 'success');
+      showToast('파일 다운로드 중...', 'success');
       const response = await fetch(fileUrl);
       if (!response.ok) throw new Error('다운로드 실패');
 
@@ -1023,7 +1057,7 @@ export default function DMPage() {
       fetchMyRooms(true);
     } catch (err) {
       console.error('강퇴 에러:', err);
-      showToast('강퇴 실패: SQL 권한을 확인해 주세요.');
+      showToast('강퇴 실패');
     }
   };
 
@@ -1056,7 +1090,7 @@ export default function DMPage() {
         },
       ]);
 
-      showToast('멤버를 추가했습니다!', 'success');
+      showToast('멤버를 추가했습니다.', 'success');
       setIsInviteModalOpen(false);
 
       const { data: updatedMem } = await supabase
@@ -1149,1176 +1183,924 @@ export default function DMPage() {
         setTimeout(() => scrollToBottomIfNear(true), 30);
 
         const otherMembers = roomMembers.filter((m) => m.user_id !== currentUser.id);
-        const myName = currentUser.user_metadata?.display_name || '누군가';
+        const myName =
+          currentUser.user_metadata?.display_name ||
+          currentUser.user_metadata?.nickname ||
+          '누군가';
 
-        otherMembers.forEach((m) => {
-          const isCurrentlyInRoom = activePresenceUserIds.has(m.user_id);
-
-          if (!isCurrentlyInRoom && m.profiles?.email) {
-            fetch('/api/push', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                targetEmail: m.profiles.email,
-                title: `💬 ${activeRoom.is_group ? activeRoom.name : myName}`,
-                body: finalContent,
-                tag: `room-${activeRoom.id}`,
-                renotify: true,
-                url: `/dm`,
-              }),
-            }).catch((err) => console.error('푸시 에러:', err));
-          }
-        });
+        Promise.allSettled(
+          otherMembers
+            .filter((m) => m.profiles?.email && !activePresenceUserIds.has(m.user_id))
+            .map((m) =>
+              fetch('/api/push', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  targetEmail: m.profiles.email,
+                  title: `💬 ${myName}`,
+                  body: finalContent.replace(/^↩️ \[.*?\]: ".*?"\n\n/, ''),
+                  url: '/dm',
+                }),
+              })
+            )
+        );
       }
     } catch (err) {
       console.error('메시지 전송 오류:', err);
-      showToast('메시지 전송 실패');
+      showToast('메시지 전송에 실패했습니다.');
     } finally {
       setSending(false);
     }
   };
 
-  const renderMessageContent = (content, isMine = false) => {
-    if (content.startsWith('🖼️ [IMAGE]: ')) {
-      const imageUrl = content.replace('🖼️ [IMAGE]: ', '').trim();
-      return (
-        <div className="py-1">
-          <img
-            src={imageUrl}
-            alt="첨부 이미지"
-            loading="lazy"
-            className="max-w-xs max-h-60 rounded-xl object-cover cursor-pointer shadow-xs hover:opacity-95 transition"
-            onClick={() => window.open(imageUrl, '_blank')}
-          />
-        </div>
-      );
-    }
-
-    if (content.startsWith('📎 [FILE-GZ]: ')) {
-      const fileData = content.replace('📎 [FILE-GZ]: ', '').trim();
-      const [fileName, fileUrl] = fileData.split('|');
-      return (
-        <button
-          type="button"
-          onClick={() => handleDownloadGzippedFile(fileUrl, fileName || 'download')}
-          className="p-2.5 bg-black/10 rounded-xl flex items-center gap-2 hover:bg-black/20 transition text-xs font-bold text-left max-w-full"
-        >
-          <ClipIcon className="w-4 h-4 shrink-0" />
-          <span className="truncate">{fileName || '다운로드 파일'}</span>
-          <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/15 shrink-0">압축됨</span>
-        </button>
-      );
-    }
-
-    if (content.startsWith('📎 [FILE]: ')) {
-      const fileData = content.replace('📎 [FILE]: ', '').trim();
-      const [fileName, fileUrl] = fileData.split('|');
-      return (
-        <a
-          href={fileUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="p-2.5 bg-black/10 rounded-xl flex items-center gap-2 hover:bg-black/20 transition text-xs font-bold"
-        >
-          <ClipIcon className="w-4 h-4 shrink-0" />
-          <span className="truncate">{fileName || '다운로드 파일'}</span>
-        </a>
-      );
-    }
-
-    let replyHeader = null;
-    let mainContent = content;
-
-    const replyMatch = content.match(/^↩️ \[(.*?)\]: "(.*?)"\n\n([\s\S]*)$/);
-    if (replyMatch) {
-      replyHeader = { sender: replyMatch[1], text: replyMatch[2] };
-      mainContent = replyMatch[3];
-    }
-
-    const parts = mainContent.split(/(@[^\s,.:;!?"'()\[\]{}]+)/g);
-
-    return (
-      <div className="space-y-1.5 min-w-0 break-all break-words">
-        {replyHeader && (
-          <div className="p-2 bg-black/10 rounded-lg border-l-2 border-emerald-400 text-[10px] space-y-0.5 opacity-90 truncate flex items-center gap-1.5">
-            <ReplyIcon className="w-3 h-3 text-emerald-300 shrink-0" />
-            <div className="min-w-0">
-              <div className="font-bold text-emerald-300">{replyHeader.sender}에게 답장</div>
-              <div className="truncate italic">{replyHeader.text}</div>
-            </div>
-          </div>
-        )}
-        <div className="whitespace-pre-wrap leading-relaxed break-all break-words overflow-hidden">
-          {parts.map((part, idx) => {
-            if (part.startsWith('@')) {
-              const isAllMention = part.toLowerCase() === '@all';
-
-              let badgeStyle = '';
-              if (isMine) {
-                badgeStyle = isAllMention
-                  ? 'bg-amber-300 text-gray-900 font-extrabold px-1.5 py-0.5 rounded shadow-xs'
-                  : 'bg-white/20 text-amber-200 font-bold px-1.5 py-0.5 rounded border border-white/20';
-              } else {
-                badgeStyle = isAllMention
-                  ? 'bg-amber-500 text-white font-extrabold px-1.5 py-0.5 rounded shadow-xs'
-                  : 'bg-emerald-100 text-emerald-800 font-bold px-1.5 py-0.5 rounded border border-emerald-200/60';
-              }
-
-              return (
-                <span key={idx} className={badgeStyle}>
-                  {part}
-                </span>
-              );
-            }
-            return part;
-          })}
-        </div>
-      </div>
-    );
-  };
-
-  const openInviteModal = async () => {
-    if (!activeRoom || !currentUser) return;
-
-    const { data: myFollowers } = await supabase
-      .from('follows')
-      .select('follower_id, profiles:follower_id(*)')
-      .eq('following_id', currentUser.id);
-
-    const existingMemberUserIds = new Set(roomMembers.map((m) => m.user_id));
-    const validUsers = (myFollowers || [])
-      .map((f) => f.profiles)
-      .filter((p) => p && !existingMemberUserIds.has(p.id));
-
-    setInvitableUsers(validUsers);
-    setSelectedInviteUserIds([]);
-    setInviteSearchQuery('');
-    setIsInviteModalOpen(true);
-  };
-
-  const openGroupModal = async () => {
-    if (!currentUser) return;
-    setIsGroupModalOpen(true);
-
-    const { data: myFollowers } = await supabase
-      .from('follows')
-      .select('follower_id, profiles:follower_id(*)')
-      .eq('following_id', currentUser.id);
-
-    const validUsers = myFollowers?.map((f) => f.profiles).filter(Boolean) || [];
-    setAvailableGroupUsers(validUsers);
-    setGroupSearchQuery('');
-  };
-
-  const createGroupChat = async () => {
-    if (selectedGroupUserIds.length < 1) {
-      showToast('최소 1명 이상의 상대를 선택해 주세요.');
-      return;
-    }
-
-    const name = groupNameInput.trim() || `그룹 채팅 (${selectedGroupUserIds.length + 1}명)`;
-    const allMemberIds = [...new Set([...selectedGroupUserIds, currentUser.id])];
-
-    try {
-      const { data: newRoom, error: roomErr } = await supabase
-        .from('chat_rooms')
-        .insert([{ name, is_group: true, owner_id: currentUser.id }])
-        .select()
-        .single();
-
-      if (roomErr) throw roomErr;
-
-      const memberPayload = allMemberIds.map((uid) => ({
-        room_id: newRoom.id,
-        user_id: uid,
-      }));
-
-      await supabase.from('chat_room_members').insert(memberPayload);
-
-      setIsGroupModalOpen(false);
-      setSelectedGroupUserIds([]);
-      setGroupNameInput('');
-      fetchMyRooms(true);
-      loadRoomDetails(newRoom, true);
-    } catch (err) {
-      console.error('그룹 생성 실패:', err);
-      showToast('그룹 채팅 생성 실패');
-    }
-  };
-
+  // 1:1 새 대화 검색 및 방 개설
   const handleSearchUsers = async (e) => {
     e.preventDefault();
     if (!searchQuery.trim() || !currentUser) return;
-
     setSearching(true);
     try {
-      const { data: users } = await supabase
+      const { data } = await supabase
         .from('profiles')
-        .select('*')
+        .select('id, display_name, nickname, avatar_url, email')
         .neq('id', currentUser.id)
         .or(`display_name.ilike.%${searchQuery.trim()}%,nickname.ilike.%${searchQuery.trim()}%`)
-        .limit(10);
-
-      if (!users) {
-        setSearchResults([]);
-        return;
-      }
-
-      const { data: myFollowers } = await supabase
-        .from('follows')
-        .select('follower_id')
-        .eq('following_id', currentUser.id);
-
-      const followerSet = new Set(myFollowers?.map((f) => f.follower_id));
-
-      setSearchResults(
-        users.map((u) => ({
-          ...u,
-          canDM: followerSet.has(u.id),
-        }))
-      );
+        .limit(15);
+      setSearchResults(data || []);
     } catch (err) {
-      console.error('검색 에러:', err);
+      console.error('유저 검색 오류:', err);
     } finally {
       setSearching(false);
     }
   };
 
-  const startOneOnOneChat = async (targetUser) => {
+  const handleStartDirectChat = async (targetUser) => {
+    if (!currentUser) return;
+
+    const existingDirectRoom = rooms.find(
+      (r) =>
+        !r.is_group &&
+        r.members?.length === 2 &&
+        r.members.some((m) => m.user_id === targetUser.id)
+    );
+
+    if (existingDirectRoom) {
+      setIsSearchModalOpen(false);
+      loadRoomDetails(existingDirectRoom);
+      return;
+    }
+
     try {
-      const { data: existingRooms } = await supabase
-        .from('chat_rooms')
-        .select('*, members:chat_room_members(*)')
-        .eq('is_group', false);
-
-      const foundRoom = existingRooms?.find((r) => {
-        const memberIds = r.members.map((m) => m.user_id);
-        return memberIds.includes(currentUser.id) && memberIds.includes(targetUser.id);
-      });
-
-      if (foundRoom) {
-        setIsSearchModalOpen(false);
-        fetchMyRooms();
-        loadRoomDetails(foundRoom);
-        return;
-      }
-
-      const targetName = targetUser.display_name || targetUser.nickname || '상대방';
       const { data: newRoom, error: roomErr } = await supabase
         .from('chat_rooms')
-        .insert([{ name: targetName, is_group: false, owner_id: currentUser.id }])
+        .insert([{ is_group: false, owner_id: currentUser.id }])
         .select()
         .single();
 
       if (roomErr) throw roomErr;
 
-      await supabase.from('chat_room_members').insert([
+      const { error: memErr } = await supabase.from('chat_room_members').insert([
         { room_id: newRoom.id, user_id: currentUser.id },
         { room_id: newRoom.id, user_id: targetUser.id },
       ]);
 
+      if (memErr) throw memErr;
+
       setIsSearchModalOpen(false);
-      fetchMyRooms(true);
+      await fetchMyRooms(true);
+
+      const constructedRoom = {
+        ...newRoom,
+        members: [
+          { user_id: currentUser.id, profiles: { id: currentUser.id } },
+          { user_id: targetUser.id, profiles: targetUser },
+        ],
+      };
+      loadRoomDetails(constructedRoom, true);
+    } catch (err) {
+      console.error('1:1 방 생성 오류:', err);
+      showToast('대화방 생성에 실패했습니다.');
+    }
+  };
+
+  // 그룹 채팅방 생성 모달 오픈
+  const openGroupCreateModal = async () => {
+    if (!currentUser) return;
+    const { data } = await supabase
+      .from('profiles')
+      .select('id, display_name, nickname, avatar_url, email')
+      .neq('id', currentUser.id)
+      .limit(50);
+
+    setAvailableGroupUsers(data || []);
+    setSelectedGroupUserIds([]);
+    setGroupNameInput('');
+    setGroupSearchQuery('');
+    setIsGroupModalOpen(true);
+  };
+
+  const handleCreateGroupRoom = async (e) => {
+    e.preventDefault();
+    if (selectedGroupUserIds.length === 0) {
+      showToast('최소 1명 이상의 멤버를 선택해 주세요.');
+      return;
+    }
+
+    try {
+      const { data: newRoom, error: roomErr } = await supabase
+        .from('chat_rooms')
+        .insert([
+          {
+            is_group: true,
+            name: groupNameInput.trim() || null,
+            owner_id: currentUser.id,
+          },
+        ])
+        .select()
+        .single();
+
+      if (roomErr) throw roomErr;
+
+      const membersPayload = [currentUser.id, ...selectedGroupUserIds].map((uid) => ({
+        room_id: newRoom.id,
+        user_id: uid,
+      }));
+
+      const { error: memErr } = await supabase.from('chat_room_members').insert(membersPayload);
+      if (memErr) throw memErr;
+
+      setIsGroupModalOpen(false);
+      await fetchMyRooms(true);
       loadRoomDetails(newRoom, true);
     } catch (err) {
-      console.error('채팅 개설 에러:', err);
-      showToast('채팅방을 생성할 수 없습니다.');
+      console.error('그룹방 생성 오류:', err);
+      showToast('그룹 대화방 생성에 실패했습니다.');
     }
+  };
+
+  const getRoomDisplayName = (room) => {
+    if (!room) return '대화방';
+    if (room.name) return room.name;
+    const others = (room.members || []).filter((m) => m.user_id !== currentUser?.id);
+    if (others.length === 0) return '나와의 대화';
+    return others
+      .map((m) => m.profiles?.display_name || m.profiles?.nickname || '알 수 없음')
+      .join(', ');
   };
 
   if (loading) {
     return (
-      <div className="fixed inset-0 z-50 bg-white flex items-center justify-center text-gray-400 font-bold text-xs">
-        💬 DM 로딩 중...
+      <div className="fixed inset-0 bg-gray-50 text-gray-500 flex items-center justify-center text-xs font-bold">
+        💬 대화 목록 불러오는 중...
       </div>
     );
   }
 
-  const activePartner =
-    roomMembers.find((m) => m.user_id !== currentUser?.id)?.profiles ||
-    rooms.find((r) => r.id === activeRoom?.id)?.members?.find((m) => m.user_id !== currentUser?.id)?.profiles;
-
-  const activeRoomTitle = activeRoom?.is_group
-    ? activeRoom.name
-    : activePartner?.display_name || activePartner?.nickname || '상대방';
-
-  const filteredGroupUsers = availableGroupUsers.filter((u) => {
-    const name = u.display_name || u.nickname || '';
-    return name.toLowerCase().includes(groupSearchQuery.toLowerCase());
-  });
-
-  const filteredInviteUsers = invitableUsers.filter((u) => {
-    const name = u.display_name || u.nickname || '';
-    return name.toLowerCase().includes(inviteSearchQuery.toLowerCase());
-  });
-
   return (
-    <div className="fixed inset-0 z-50 bg-white w-screen h-screen h-[100dvh] flex flex-col font-sans text-xs overflow-hidden select-none">
-      <input
-        type="file"
-        ref={fileInputRef}
-        onChange={handleFileUpload}
-        className="hidden"
-      />
-
+    <div
+      style={{
+        height: viewportHeight ? `${viewportHeight}px` : '100dvh',
+        paddingTop: 'env(safe-area-inset-top, 0px)',
+        paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+      }}
+      className="fixed inset-0 z-50 bg-gray-100 text-gray-900 flex flex-col font-sans text-xs overflow-hidden"
+    >
+      {/* 토스트 알림 */}
       {toastMsg.text && (
         <div
-          className={`absolute top-3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-2xl text-xs font-bold transition shadow-lg ${
-            toastMsg.type === 'success' ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'
+          style={{ top: 'calc(env(safe-area-inset-top, 0px) + 1rem)' }}
+          className={`fixed left-1/2 -translate-x-1/2 z-[70] px-4 py-2 rounded-2xl text-xs font-bold shadow-lg ${
+            toastMsg.type === 'success' ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
           }`}
         >
           {toastMsg.text}
         </div>
       )}
 
-      <div className="flex-1 flex overflow-hidden w-full h-full">
-        {/* 좌측 대화방 목록 */}
+      <div className="flex-1 flex overflow-hidden max-w-5xl w-full mx-auto bg-white shadow-sm border-x border-gray-200">
+        {/* ================= 좌측: 대화방 목록 사이드바 ================= */}
         <div
           className={`${
             showMobileSidebar ? 'flex' : 'hidden md:flex'
-          } w-full md:w-80 flex-col border-r border-gray-100 bg-gray-50/50 shrink-0 h-full`}
+          } flex-col w-full md:w-80 border-r border-gray-200 bg-white shrink-0`}
         >
-          <div className="p-3.5 border-b border-gray-100 flex items-center justify-between bg-white shrink-0">
-            <h1 className="font-black text-sm text-gray-900 flex items-center gap-1.5">
-              💬 DM / 채팅함
-            </h1>
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => setIsSearchModalOpen(true)}
-                className="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold rounded-xl text-[10.5px] transition"
+          <div className="px-4 py-3 border-b border-gray-200 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2">
+              <Link
+                href="/"
+                className="p-1.5 text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition"
+                title="홈으로"
               >
-                🔍 찾기
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                </svg>
+              </Link>
+              <h1 className="font-black text-sm text-gray-900">메시지</h1>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSearchResults([]);
+                  setIsSearchModalOpen(true);
+                }}
+                className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-[11px] transition"
+              >
+                + 1:1 대화
               </button>
               <button
-                onClick={openGroupModal}
-                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-[10.5px] transition shadow-xs"
+                type="button"
+                onClick={openGroupCreateModal}
+                className="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold rounded-lg text-[11px] transition"
               >
                 + 그룹
               </button>
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          <div className="flex-1 overflow-y-auto divide-y divide-gray-100">
             {rooms.length === 0 ? (
-              <div className="py-12 text-center text-gray-400 font-medium text-[11px]">
-                참여 중인 대화방이 없습니다.
+              <div className="p-8 text-center text-gray-400 space-y-2">
+                <p className="font-bold text-xs">진행 중인 대화가 없습니다.</p>
+                <p className="text-[11px]">상단 버튼을 눌러 새 대화를 시작해 보세요.</p>
               </div>
             ) : (
               rooms.map((room) => {
-                const isActive = activeRoom?.id === room.id;
-                const partnerMember = room.members?.find((m) => m.user_id !== currentUser?.id);
-                const partnerName =
-                  partnerMember?.profiles?.display_name ||
-                  partnerMember?.profiles?.nickname ||
-                  '상대방';
-
-                const roomDisplayName = room.is_group ? room.name : partnerName;
-
+                const isSelected = activeRoom?.id === room.id;
+                const title = getRoomDisplayName(room);
                 return (
-                  <div
+                  <button
                     key={room.id}
+                    type="button"
                     onClick={() => loadRoomDetails(room)}
-                    className={`p-3 rounded-2xl cursor-pointer transition flex items-center gap-3 relative ${
-                      isActive
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'hover:bg-white active:bg-gray-100 text-gray-800'
+                    className={`w-full px-4 py-3 text-left flex items-center justify-between gap-2.5 transition ${
+                      isSelected ? 'bg-blue-50/70' : 'hover:bg-gray-50'
                     }`}
                   >
-                    <div
-                      className={`w-10 h-10 rounded-full flex items-center justify-center font-black text-xs shrink-0 ${
-                        isActive ? 'bg-emerald-700 text-white' : 'bg-emerald-100 text-emerald-800'
-                      }`}
-                    >
-                      {room.is_group ? '👥' : roomDisplayName[0]}
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-1">
-                        <h2 className="font-bold text-xs truncate flex items-center gap-1">
-                          <span>{roomDisplayName}</span>
-                          {room.is_group && room.owner_id === currentUser?.id && (
-                            <span className="text-[9px] font-extrabold text-amber-400">👑</span>
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center font-black text-xs shrink-0">
+                        {title[0]}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-xs text-gray-900 truncate">{title}</span>
+                          {room.is_group && (
+                            <span className="text-[10px] text-gray-400 shrink-0">
+                              ({room.members?.length || 0})
+                            </span>
                           )}
-                        </h2>
-                        <span
-                          className={`text-[9px] shrink-0 ${
-                            isActive ? 'text-emerald-100' : 'text-gray-400'
-                          }`}
-                        >
-                          {new Date(room.latestMsgTime).toLocaleTimeString('ko-KR', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-1 mt-0.5">
-                        <p
-                          className={`text-[10px] truncate ${
-                            isActive ? 'text-emerald-100' : 'text-gray-400'
-                          }`}
-                        >
-                          {room.latestMsg}
-                        </p>
-
-                        {room.unreadCount > 0 && !isActive && (
-                          <span className="bg-amber-500 text-white font-black text-[10px] px-1.5 py-0.5 rounded-full min-w-[18px] text-center shrink-0 shadow-xs">
-                            {room.unreadCount}
-                          </span>
-                        )}
+                        </div>
+                        <p className="text-[11px] text-gray-500 truncate mt-0.5">{room.latestMsg}</p>
                       </div>
                     </div>
-                  </div>
+
+                    {room.unreadCount > 0 && (
+                      <span className="px-2 py-0.5 bg-rose-500 text-white font-extrabold rounded-full text-[10px] shrink-0">
+                        {room.unreadCount}
+                      </span>
+                    )}
+                  </button>
                 );
               })
             )}
           </div>
         </div>
 
-        {/* 우측 채팅 대화창 */}
+        {/* ================= 우측: 채팅방 본문 영역 ================= */}
         <div
           className={`${
             !showMobileSidebar ? 'flex' : 'hidden md:flex'
-          } flex-1 flex-col bg-white h-full overflow-hidden`}
+          } flex-col flex-1 bg-gray-50 min-w-0 overflow-hidden`}
         >
-          {activeRoom ? (
+          {!activeRoom ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-gray-400 p-6 text-center">
+              <span className="text-3xl mb-2">💬</span>
+              <p className="font-bold text-xs text-gray-500">대화방을 선택해 메시지를 확인하세요.</p>
+            </div>
+          ) : (
             <>
-              <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between bg-white shrink-0">
-                <div className="flex items-center gap-2 min-w-0">
+              {/* 채팅방 상단 헤더 (전광판 제목 + 점 세 개 메뉴) */}
+              <div className="px-3 py-2.5 bg-white border-b border-gray-200 flex items-center justify-between gap-2 shrink-0 relative z-30">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
                   <button
-                    onClick={() => setShowMobileSidebar(true)}
-                    className="md:hidden px-2.5 py-1 bg-gray-100 text-gray-700 rounded-xl font-bold text-[11px]"
+                    type="button"
+                    onClick={() => {
+                      setShowMobileSidebar(true);
+                      setIsRoomMenuOpen(false);
+                    }}
+                    className="md:hidden p-1.5 -ml-1 text-gray-600 hover:bg-gray-100 rounded-lg shrink-0"
+                    aria-label="목록으로"
                   >
-                    ← 목록
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                    </svg>
                   </button>
 
-                  <div className="min-w-0">
-                    <h2 className="font-black text-xs text-gray-900 truncate flex items-center gap-1.5">
-                      <span className="truncate">{activeRoomTitle}</span>
-                      {isOwner && activeRoom.is_group && (
-                        <span className="bg-amber-100 text-amber-800 text-[9px] font-black px-1.5 py-0.5 rounded-md shrink-0">
-                          👑 방장
-                        </span>
-                      )}
-                      <button
-                        onClick={() => setIsMemberListOpen(true)}
-                        className="text-[10px] text-emerald-700 hover:underline font-bold bg-emerald-50 px-2 py-0.5 rounded-full shrink-0"
-                      >
-                        👥 멤버 ({roomMembers.length}명)
-                      </button>
-                    </h2>
-                    <p className="text-[9px] text-emerald-600 font-semibold">● 실시간 연결됨</p>
-                  </div>
-                </div>
+                  {/* 방 제목 전광판 영역 */}
+                  <div className="min-w-0 flex-1 overflow-hidden relative">
+                    {(() => {
+                      const roomTitle = getRoomDisplayName(activeRoom);
+                      const isLongTitle = roomTitle.length >= 12;
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    onClick={openInviteModal}
-                    className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold rounded-xl text-[10px] transition"
-                  >
-                    + 초대
-                  </button>
-
-                  <button
-                    onClick={handleLeaveRoom}
-                    className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold rounded-xl text-[10px] transition"
-                    title={isOwner ? '방장이 나가면 방이 삭제됩니다' : '대화방 나가기'}
-                  >
-                    {isOwner ? '💥 방 삭제' : '🚪 나가기'}
-                  </button>
-
-                  <Link
-                    href="/"
-                    className="px-2.5 py-1 bg-gray-100 hover:bg-gray-200 text-gray-600 rounded-xl font-bold text-[10px]"
-                  >
-                    홈으로
-                  </Link>
-                </div>
-              </div>
-
-              <div
-                ref={chatContainerRef}
-                onScroll={handleScroll}
-                className="flex-1 p-4 overflow-y-auto space-y-3 bg-gray-50/40 touch-pan-y"
-              >
-                {loadingMore && (
-                  <div className="text-center py-2 text-[10px] text-emerald-600 font-bold animate-pulse">
-                    ⏳ 이전 대화 내역 불러오는 중...
-                  </div>
-                )}
-
-                {!hasMoreMessages && messages.length > 0 && (
-                  <div className="text-center py-2 text-[9.5px] text-gray-400 font-medium">
-                    --- 대화의 시작입니다 ---
-                  </div>
-                )}
-
-                {messages.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-center space-y-2 text-gray-400">
-                    <span className="text-3xl">💬</span>
-                    <p className="text-[11px] font-medium">첫 메시지를 보내 대화를 시작해보세요!</p>
-                  </div>
-                ) : (
-                  messages.map((msg) => {
-                    if (msg.content.startsWith('📢')) {
                       return (
-                        <div key={msg.id} className="flex justify-center my-2">
-                          <span className="px-3 py-1 bg-gray-200/80 text-gray-600 font-bold rounded-full text-[10px] shadow-2xs">
-                            {msg.content}
-                          </span>
+                        <div className="w-full overflow-hidden">
+                          <h2
+                            className={`font-black text-sm text-gray-900 ${
+                              isLongTitle ? 'animate-marquee-title' : 'truncate'
+                            }`}
+                          >
+                            {roomTitle}
+                          </h2>
                         </div>
                       );
-                    }
+                    })()}
+                  </div>
+                </div>
 
-                    const isMine = msg.sender_id === currentUser?.id;
-                    const senderName = msg.profiles?.display_name || msg.profiles?.nickname || '익명';
+                {/* 우측: 점 세 개(⋮) 더보기 메뉴 버튼 */}
+                <div className="relative shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsRoomMenuOpen((prev) => !prev)}
+                    className="p-2 text-gray-600 hover:text-gray-900 hover:bg-gray-100 rounded-xl transition flex items-center justify-center"
+                    aria-label="채팅방 메뉴"
+                  >
+                    <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+                      <circle cx="12" cy="5" r="2" />
+                      <circle cx="12" cy="12" r="2" />
+                      <circle cx="12" cy="19" r="2" />
+                    </svg>
+                  </button>
 
-                    const readCount = roomMembers.filter((m) => {
-                      if (activePresenceUserIds.has(m.user_id)) return true;
-                      const lastRead = m.last_read_at ? new Date(m.last_read_at).getTime() : 0;
-                      const msgTime = new Date(msg.created_at).getTime();
-                      return lastRead >= msgTime - 500;
-                    }).length;
-
-                    const unreadCount = Math.max(0, roomMembers.length - readCount);
-
-                    return (
-                      <MessageItem
-                        key={msg.id}
-                        msg={msg}
-                        isMine={isMine}
-                        senderName={senderName}
-                        unreadCount={unreadCount}
-                        onReply={(m, name) => setReplyingTo({ id: m.id, senderName: name, content: m.content })}
-                        onLongPress={(m, mine, name) => setActionMenuMsg({ msg: m, isMine: mine, senderName: name })}
-                        renderContent={renderMessageContent}
+                  {isRoomMenuOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-40"
+                        onClick={() => setIsRoomMenuOpen(false)}
                       />
-                    );
-                  })
-                )}
-                <div ref={messagesEndRef} />
+
+                      <div className="absolute right-0 mt-1.5 w-44 bg-white border border-gray-200 rounded-2xl shadow-xl py-1.5 z-50 text-xs font-bold text-gray-700 overflow-hidden">
+                        {/* 1. 대화 멤버 수 및 멤버 확인 */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsRoomMenuOpen(false);
+                            setIsMemberListOpen((prev) => !prev);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left hover:bg-gray-50 flex items-center justify-between transition"
+                        >
+                          <span className="flex items-center gap-2">
+                            <span>👥</span>
+                            <span>대화 멤버</span>
+                          </span>
+                          <span className="px-2 py-0.5 bg-blue-50 text-blue-600 rounded-full text-[11px] font-extrabold">
+                            {roomMembers.length}명
+                          </span>
+                        </button>
+
+                        {/* 2. 친구 초대하기 */}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setIsRoomMenuOpen(false);
+                            const existingIds = new Set(roomMembers.map((m) => m.user_id));
+                            const { data } = await supabase
+                              .from('profiles')
+                              .select('id, display_name, nickname, avatar_url, email')
+                              .limit(50);
+                            setInvitableUsers((data || []).filter((u) => !existingIds.has(u.id)));
+                            setSelectedInviteUserIds([]);
+                            setInviteSearchQuery('');
+                            setIsInviteModalOpen(true);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left hover:bg-gray-50 flex items-center gap-2 transition"
+                        >
+                          <span>➕</span>
+                          <span>친구 초대하기</span>
+                        </button>
+
+                        <div className="my-1 border-t border-gray-100" />
+
+                        {/* 3. 방 나가기 / 방 삭제 */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsRoomMenuOpen(false);
+                            handleLeaveRoom();
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left hover:bg-rose-50 text-rose-600 flex items-center gap-2 transition"
+                        >
+                          <span>🚪</span>
+                          <span>{isOwner ? '방 삭제하기' : '방 나가기'}</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
 
-              <div className="relative bg-white border-t border-gray-100">
-                {showMentionMenu && mentionOptions.length > 0 && (
-                  <div className="absolute bottom-full left-3 right-3 mb-1 bg-white border border-gray-200 rounded-2xl shadow-xl max-h-40 overflow-y-auto p-1.5 z-20">
-                    <div className="text-[9.5px] font-bold text-gray-400 px-2 py-1 flex items-center justify-between border-b border-gray-100 mb-1">
-                      <span>멤버 선택 (Space/Enter로 완료)</span>
-                      {isOwner && <span className="text-amber-600 font-extrabold">👑 방장 모드 (@all 가능)</span>}
-                    </div>
-                    {mentionOptions.map((item, idx) => {
-                      const isSelected = idx === mentionSelectedIndex;
-
-                      if (item.isAll) {
-                        return (
-                          <div
-                            key="all-option"
-                            onClick={() => insertMention(item)}
-                            className={`px-2.5 py-1.5 rounded-xl cursor-pointer flex items-center gap-2 text-xs font-black transition mb-1 ${
-                              isSelected
-                                ? 'bg-amber-400 text-gray-900 shadow-xs scale-[0.99]'
-                                : 'bg-amber-50 text-amber-900 hover:bg-amber-100'
-                            }`}
-                          >
-                            <span className="w-5 h-5 rounded-full bg-amber-400 text-gray-900 flex items-center justify-center text-[9px]">
-                              📢
-                            </span>
-                            <span>@all (전체 멘션 - 방장 전용)</span>
-                          </div>
-                        );
-                      }
-
-                      const name = item.profiles?.display_name || item.profiles?.nickname || '익명';
+              {/* 멤버 목록 드로어 (점 세 개 메뉴에서 '대화 멤버' 클릭 시 열림) */}
+              {isMemberListOpen && (
+                <div className="bg-white border-b border-gray-200 px-4 py-3 space-y-2 shrink-0 z-20 shadow-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-extrabold text-[11px] text-gray-600">
+                      참여 중인 멤버 ({roomMembers.length}명)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsMemberListOpen(false)}
+                      className="text-[11px] text-gray-400 hover:text-gray-700 font-bold"
+                    >
+                      닫기 ✕
+                    </button>
+                  </div>
+                  <div className="max-h-36 overflow-y-auto space-y-1.5">
+                    {roomMembers.map((m) => {
+                      const mName = m.profiles?.display_name || m.profiles?.nickname || '알 수 없음';
+                      const isOnline = activePresenceUserIds.has(m.user_id);
+                      const isRoomHost = activeRoom.owner_id === m.user_id;
                       return (
-                        <div
-                          key={item.user_id}
-                          onClick={() => insertMention(item)}
-                          className={`px-2.5 py-1.5 rounded-xl cursor-pointer flex items-center gap-2 text-xs font-bold transition ${
-                            isSelected
-                              ? 'bg-emerald-600 text-white shadow-xs scale-[0.99]'
-                              : 'text-gray-800 hover:bg-emerald-50'
-                          }`}
-                        >
-                          <span
-                            className={`w-5 h-5 rounded-full flex items-center justify-center text-[9px] font-black ${
-                              isSelected ? 'bg-white text-emerald-800' : 'bg-emerald-100 text-emerald-800'
-                            }`}
-                          >
-                            {name[0]}
-                          </span>
-                          <span>@{name}</span>
+                        <div key={m.user_id} className="flex items-center justify-between py-1">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                isOnline ? 'bg-emerald-500' : 'bg-gray-300'
+                              }`}
+                            />
+                            <span className="font-bold text-xs text-gray-800 truncate">{mName}</span>
+                            {isRoomHost && (
+                              <span className="px-1.5 py-0.5 bg-amber-100 text-amber-800 rounded text-[9px] font-extrabold shrink-0">
+                                방장
+                              </span>
+                            )}
+                          </div>
+                          {isOwner && m.user_id !== currentUser?.id && (
+                            <button
+                              type="button"
+                              onClick={() => handleKickMember(m)}
+                              className="px-2 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded text-[10px] font-bold shrink-0"
+                            >
+                              강퇴
+                            </button>
+                          )}
                         </div>
                       );
                     })}
                   </div>
+                </div>
+              )}
+
+              {/* 메시지 리스트 */}
+              <div
+                ref={chatContainerRef}
+                onScroll={handleScroll}
+                className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3"
+              >
+                {loadingMore && (
+                  <div className="text-center text-[10px] text-gray-400 py-1">이전 메시지 불러오는 중...</div>
                 )}
 
-                {editingMsg && (
-                  <div className="px-4 py-2 bg-amber-50/90 border-b border-amber-200 flex items-center justify-between text-xs">
-                    <div className="min-w-0 flex-1 truncate pr-2">
-                      <span className="font-bold text-amber-800">✏️ 메시지 수정 중: </span>
-                      <span className="text-gray-600 italic">{editingMsg.content}</span>
-                    </div>
-                    <button
-                      onClick={() => {
-                        setEditingMsg(null);
-                        setInputMessage('');
-                      }}
-                      className="text-gray-400 hover:text-gray-600 font-bold px-1.5 shrink-0"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                )}
+                {messages.map((msg) => {
+                  const isMine = msg.sender_id === currentUser?.id;
+                  const senderName =
+                    msg.profiles?.display_name || msg.profiles?.nickname || '알 수 없음';
+                  const isSystemNotice = msg.content.startsWith('📢 ');
 
-                {replyingTo && !editingMsg && (
-                  <div className="px-4 py-2 bg-emerald-50/80 border-b border-emerald-100 flex items-center justify-between text-xs">
-                    <div className="min-w-0 flex-1 truncate pr-2 flex items-center gap-1.5">
-                      <ReplyIcon className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                      <div className="truncate">
-                        <span className="font-bold text-emerald-800">{replyingTo.senderName}에게 답장: </span>
-                        <span className="text-gray-600 italic">{replyingTo.content}</span>
+                  if (isSystemNotice) {
+                    return (
+                      <div key={msg.id} className="flex justify-center my-2">
+                        <span className="px-3 py-1 bg-gray-200/80 text-gray-600 rounded-full text-[10.5px] font-bold">
+                          {msg.content}
+                        </span>
                       </div>
-                    </div>
-                    <button
-                      onClick={() => setReplyingTo(null)}
-                      className="text-gray-400 hover:text-gray-600 font-bold px-1.5 shrink-0"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                )}
+                    );
+                  }
 
-                <form onSubmit={handleSendMessage} className="p-3 flex items-center gap-2">
+                  const replyMatch = msg.content.match(/^↩️ \[(.*?)\]: "(.*?)"\n\n([\s\S]*)$/);
+                  const replySender = replyMatch ? replyMatch[1] : null;
+                  const replyQuote = replyMatch ? replyMatch[2] : null;
+                  const bodyText = replyMatch ? replyMatch[3] : msg.content;
+
+                  const isImageMsg = bodyText.startsWith('🖼️ [IMAGE]: ');
+                  const isGzFileMsg = bodyText.startsWith('📎 [FILE-GZ]: ');
+                  const isNormalFileMsg = bodyText.startsWith('📎 [FILE]: ');
+
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                    >
+                      {!isMine && (
+                        <span className="text-[10.5px] font-bold text-gray-500 mb-1 ml-1">
+                          {senderName}
+                        </span>
+                      )}
+
+                      <div className={`flex items-end gap-1.5 max-w-[82%] ${isMine ? 'flex-row-reverse' : ''}`}>
+                        <div
+                          onClick={() => setActionMenuMsg(actionMenuMsg?.id === msg.id ? null : msg)}
+                          className={`px-3 py-2 rounded-2xl text-xs leading-relaxed break-words cursor-pointer shadow-2xs ${
+                            isMine
+                              ? 'bg-blue-600 text-white rounded-br-sm'
+                              : 'bg-white text-gray-900 border border-gray-200 rounded-bl-sm'
+                          }`}
+                        >
+                          {replySender && (
+                            <div
+                              className={`mb-1.5 pb-1 border-b text-[10px] ${
+                                isMine ? 'border-blue-400/50 text-blue-100' : 'border-gray-200 text-gray-500'
+                              }`}
+                            >
+                              <div className="font-bold">↩️ {replySender}</div>
+                              <div className="truncate max-w-[180px]">{replyQuote}</div>
+                            </div>
+                          )}
+
+                          {isImageMsg ? (
+                            <img
+                              src={bodyText.replace('🖼️ [IMAGE]: ', '')}
+                              alt="첨부 이미지"
+                              className="max-w-[200px] sm:max-w-[240px] rounded-xl"
+                            />
+                          ) : isGzFileMsg ? (
+                            (() => {
+                              const [fName, fUrl] = bodyText.replace('📎 [FILE-GZ]: ', '').split('|');
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDownloadGzippedFile(fUrl, fName);
+                                  }}
+                                  className="underline font-bold flex items-center gap-1"
+                                >
+                                  <span>📎</span>
+                                  <span>{fName}</span>
+                                </button>
+                              );
+                            })()
+                          ) : isNormalFileMsg ? (
+                            (() => {
+                              const [fName, fUrl] = bodyText.replace('📎 [FILE]: ', '').split('|');
+                              return (
+                                <a
+                                  href={fUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="underline font-bold flex items-center gap-1"
+                                >
+                                  <span>📎</span>
+                                  <span>{fName}</span>
+                                </a>
+                              );
+                            })()
+                          ) : (
+                            <span className="whitespace-pre-wrap">{bodyText}</span>
+                          )}
+                        </div>
+
+                        <span className="text-[9.5px] text-gray-400 shrink-0">
+                          {new Date(msg.created_at).toLocaleTimeString('ko-KR', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+
+                      {/* 메시지 액션 메뉴 (답장/복사/수정/삭제) */}
+                      {actionMenuMsg?.id === msg.id && (
+                        <div className="mt-1 flex items-center gap-1 bg-white border border-gray-200 rounded-xl px-2 py-1 shadow-md text-[10.5px] font-bold">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReplyingTo({
+                                id: msg.id,
+                                senderName,
+                                content: msg.content,
+                              });
+                              setEditingMsg(null);
+                              setActionMenuMsg(null);
+                              inputRef.current?.focus();
+                            }}
+                            className="px-2 py-0.5 hover:bg-gray-100 rounded text-gray-700"
+                          >
+                            답장
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyMessage(msg.content)}
+                            className="px-2 py-0.5 hover:bg-gray-100 rounded text-gray-700"
+                          >
+                            복사
+                          </button>
+                          {isMine && !isImageMsg && !isGzFileMsg && !isNormalFileMsg && (
+                            <button
+                              type="button"
+                              onClick={() => startEditingMessage(msg)}
+                              className="px-2 py-0.5 hover:bg-gray-100 rounded text-blue-600"
+                            >
+                              수정
+                            </button>
+                          )}
+                          {(isMine || isOwner) && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteMessage(msg.id)}
+                              className="px-2 py-0.5 hover:bg-rose-50 rounded text-rose-600"
+                            >
+                              삭제
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* 멘션 자동완성 팝업 */}
+              {showMentionMenu && mentionOptions.length > 0 && (
+                <div className="mx-3 mb-1 bg-white border border-gray-200 rounded-xl shadow-lg max-h-36 overflow-y-auto divide-y divide-gray-100">
+                  {mentionOptions.map((opt, idx) => {
+                    const label = opt.isAll
+                      ? '@all (전체 알림)'
+                      : `@${opt.profiles?.display_name || opt.profiles?.nickname || '익명'}`;
+                    return (
+                      <button
+                        key={opt.isAll ? 'all' : opt.user_id}
+                        type="button"
+                        onClick={() => insertMention(opt)}
+                        className={`w-full px-3 py-2 text-left text-xs font-bold ${
+                          idx === mentionSelectedIndex ? 'bg-blue-50 text-blue-600' : 'text-gray-700'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* 답장 / 수정 배너 */}
+              {(replyingTo || editingMsg) && (
+                <div className="px-3.5 py-2 bg-gray-100 border-t border-gray-200 flex items-center justify-between text-[11px] shrink-0">
+                  <div className="truncate text-gray-700">
+                    {replyingTo ? (
+                      <>
+                        <span className="font-extrabold text-blue-600">↩️ {replyingTo.senderName}</span>님에게 답장 중
+                      </>
+                    ) : (
+                      <span className="font-extrabold text-amber-600">✏️ 메시지 수정 중</span>
+                    )}
+                  </div>
                   <button
                     type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={uploading}
-                    className={`p-2 rounded-full transition shrink-0 ${
-                      uploading
-                        ? 'bg-emerald-100 text-emerald-700 animate-pulse'
-                        : 'bg-gray-100 hover:bg-gray-200 text-gray-600'
-                    }`}
-                    title="사진/파일 자동 압축 첨부"
+                    onClick={() => {
+                      setReplyingTo(null);
+                      setEditingMsg(null);
+                      setInputMessage('');
+                    }}
+                    className="text-gray-400 hover:text-gray-700 font-bold ml-2 shrink-0"
                   >
-                    <ClipIcon className="w-4 h-4" />
+                    취소 ✕
                   </button>
+                </div>
+              )}
 
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    placeholder={
-                      uploading
-                        ? "파일 압축 및 전송 중..."
-                        : editingMsg
-                        ? "수정할 내용 입력..."
-                        : isOwner
-                        ? "메시지 입력... (@로 멘션, @all 가능)"
-                        : "메시지 입력... (@로 멘션)"
-                    }
-                    value={inputMessage}
-                    onChange={handleInputChange}
-                    onKeyDown={handleKeyDown}
-                    disabled={uploading}
-                    className="flex-1 px-4 py-2.5 bg-gray-100 rounded-full focus:outline-none focus:ring-2 focus:ring-emerald-500/20 text-xs text-gray-800 select-text"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!inputMessage.trim() || sending || uploading}
-                    className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-full text-xs disabled:opacity-30 transition shrink-0"
-                  >
-                    {editingMsg ? '수정' : '전송'}
-                  </button>
-                </form>
-              </div>
+              {/* 하단 메시지 입력창 (작고 깔끔한 text-xs 폰트 적용) */}
+              <form
+                onSubmit={handleSendMessage}
+                className="p-2.5 bg-white border-t border-gray-200 flex items-center gap-1.5 shrink-0"
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  onChange={handleFileUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploading}
+                  className="p-2 text-gray-500 hover:text-gray-800 hover:bg-gray-100 rounded-xl transition shrink-0 disabled:opacity-40"
+                  title="파일 첨부"
+                >
+                  <ClipIcon className="w-4 h-4" />
+                </button>
+
+                <input
+                  ref={inputRef}
+                  type="text"
+                  value={inputMessage}
+                  onChange={handleInputChange}
+                  onKeyDown={handleKeyDown}
+                  placeholder="메시지 입력 (@멘션)"
+                  className="flex-1 min-w-0 px-3 py-2 bg-gray-100 border border-transparent focus:border-blue-500 focus:bg-white rounded-xl text-xs text-gray-900 placeholder:text-xs focus:outline-none transition"
+                />
+
+                <button
+                  type="submit"
+                  disabled={!inputMessage.trim() || sending}
+                  className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-bold rounded-xl text-xs transition shrink-0"
+                >
+                  전송
+                </button>
+              </form>
             </>
-          ) : (
-            <div className="h-full flex flex-col items-center justify-center text-center p-6 text-gray-400 space-y-3">
-              <span className="text-5xl">💬</span>
-              <h3 className="font-bold text-gray-700 text-sm">대화방을 선택해 주세요</h3>
-            </div>
           )}
         </div>
       </div>
 
-      {/* 메시지 액션 모달 */}
-      {actionMenuMsg && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setActionMenuMsg(null)}
-        >
-          <div
-            className="bg-white w-full max-w-xs rounded-t-3xl sm:rounded-3xl p-4 shadow-2xl space-y-2 border border-gray-100 overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              onClick={() => {
-                setReplyingTo({
-                  id: actionMenuMsg.msg.id,
-                  senderName: actionMenuMsg.senderName,
-                  content: actionMenuMsg.msg.content,
-                });
-                setActionMenuMsg(null);
-              }}
-              className="w-full py-2.5 px-3 bg-gray-50 hover:bg-emerald-50 text-gray-800 hover:text-emerald-700 font-bold rounded-2xl transition text-xs flex items-center justify-center gap-2"
-            >
-              <ReplyIcon className="w-4 h-4" /> 답장하기
-            </button>
-
-            <button
-              onClick={() => handleCopyMessage(actionMenuMsg.msg.content)}
-              className="w-full py-2.5 px-3 bg-gray-50 hover:bg-blue-50 text-gray-800 hover:text-blue-700 font-bold rounded-2xl transition text-xs flex items-center justify-center gap-2"
-            >
-              <span>📋</span> 메시지 복사
-            </button>
-
-            {actionMenuMsg.isMine && (
-              <button
-                onClick={() => startEditingMessage(actionMenuMsg.msg)}
-                className="w-full py-2.5 px-3 bg-gray-50 hover:bg-amber-50 text-gray-800 hover:text-amber-700 font-bold rounded-2xl transition text-xs flex items-center justify-center gap-2"
-              >
-                <span>✏️</span> 메시지 수정
-              </button>
-            )}
-
-            {(actionMenuMsg.isMine || isOwner) && (
-              <button
-                onClick={() => handleDeleteMessage(actionMenuMsg.msg.id)}
-                className="w-full py-2.5 px-3 bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold rounded-2xl transition text-xs flex items-center justify-center gap-2"
-              >
-                <span>🗑️</span> 메시지 삭제
-              </button>
-            )}
-
-            <button
-              onClick={() => setActionMenuMsg(null)}
-              className="w-full py-2 px-3 bg-gray-100 text-gray-500 font-bold rounded-2xl transition text-xs mt-1"
-            >
-              취소
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 멤버 목록 모달 */}
-      {isMemberListOpen && activeRoom && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl space-y-3 max-h-[80vh] flex flex-col border border-gray-100">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="font-black text-xs text-gray-900 flex items-center gap-1.5">
-                <span>👥 대화방 멤버</span>
-                <span className="text-emerald-600">({roomMembers.length}명)</span>
-              </h3>
-              <button
-                onClick={() => setIsMemberListOpen(false)}
-                className="w-7 h-7 bg-gray-100 hover:bg-gray-200 text-gray-500 rounded-full font-bold flex items-center justify-center text-xs"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-              {roomMembers.map((member) => {
-                const name = member.profiles?.display_name || member.profiles?.nickname || '익명';
-                const isRoomOwner = activeRoom.owner_id === member.user_id;
-                const isMe = currentUser?.id === member.user_id;
-
-                return (
-                  <div
-                    key={member.user_id}
-                    className="p-3 bg-gray-50 rounded-2xl border border-gray-100 flex items-center justify-between gap-2"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-800 font-black flex items-center justify-center text-xs shrink-0 overflow-hidden">
-                        {member.profiles?.avatar_url ? (
-                          <img src={member.profiles.avatar_url} alt={name} className="w-full h-full object-cover" />
-                        ) : (
-                          name[0]
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="font-bold text-gray-900 text-xs truncate flex items-center gap-1">
-                          <span>{name}</span>
-                          {isMe && <span className="text-[9px] text-emerald-600 font-extrabold">(나)</span>}
-                          {isRoomOwner && <span className="text-[9px] text-amber-500 font-black">👑 방장</span>}
-                        </div>
-                      </div>
-                    </div>
-
-                    {isOwner && !isMe && (
-                      <button
-                        onClick={() => handleKickMember(member)}
-                        className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold rounded-lg text-[10px] transition shrink-0"
-                      >
-                        ⛔ 강퇴
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            <button
-              onClick={handleLeaveRoom}
-              className="w-full py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold rounded-xl transition text-xs"
-            >
-              {isOwner ? '💥 방 나가기 및 대화방 삭제' : '🚪 대화방 나가기'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 멤버 추가 모달 */}
-      {isInviteModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl space-y-3 max-h-[80vh] flex flex-col border border-gray-100">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="font-black text-xs text-gray-900">➕ 대화방에 멤버 추가</h3>
-              <button
-                onClick={() => setIsInviteModalOpen(false)}
-                className="w-7 h-7 bg-gray-100 hover:bg-gray-200 text-gray-500 rounded-full font-bold flex items-center justify-center text-xs"
-              >
-                ✕
-              </button>
-            </div>
-
-            <input
-              type="text"
-              placeholder="친구 닉네임 검색..."
-              value={inviteSearchQuery}
-              onChange={(e) => setInviteSearchQuery(e.target.value)}
-              className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-emerald-500"
-            />
-
-            <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-              <label className="block text-[10px] font-bold text-gray-500">
-                초대 가능한 친구 ({selectedInviteUserIds.length}명 선택)
-              </label>
-
-              {filteredInviteUsers.length === 0 ? (
-                <div className="py-8 text-center text-gray-400 text-[11px]">
-                  {inviteSearchQuery ? '검색된 친구가 없습니다.' : '초대 가능한 친구가 없습니다.'}
-                </div>
-              ) : (
-                filteredInviteUsers.map((u) => {
-                  const isChecked = selectedInviteUserIds.includes(u.id);
-                  const name = u.display_name || u.nickname || '익명';
-
-                  return (
-                    <div
-                      key={u.id}
-                      onClick={() =>
-                        setSelectedInviteUserIds((prev) =>
-                          isChecked ? prev.filter((id) => id !== u.id) : [...prev, u.id]
-                        )
-                      }
-                      className="p-2.5 bg-gray-50 hover:bg-emerald-50/60 rounded-2xl border border-gray-100 flex items-center justify-between cursor-pointer transition"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-7 h-7 bg-emerald-100 text-emerald-800 font-black rounded-full flex items-center justify-center text-[10px]">
-                          {name[0]}
-                        </div>
-                        <span className="font-bold text-gray-800 text-[11px]">{name}</span>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => {}}
-                        className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
-                      />
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            <button
-              onClick={handleInviteMembers}
-              disabled={selectedInviteUserIds.length === 0}
-              className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition text-xs disabled:opacity-40"
-            >
-              선택한 멤버 추가하기 ({selectedInviteUserIds.length}명)
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 그룹 채팅 생성 모달 */}
-      {isGroupModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl space-y-3 max-h-[80vh] flex flex-col border border-gray-100">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="font-black text-xs text-gray-900">👥 새 그룹 채팅 만들기</h3>
-              <button
-                onClick={() => setIsGroupModalOpen(false)}
-                className="w-7 h-7 bg-gray-100 hover:bg-gray-200 text-gray-500 rounded-full font-bold flex items-center justify-center text-xs"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-bold text-gray-500 mb-1">그룹 채팅방 이름</label>
-              <input
-                type="text"
-                placeholder="예: 프로젝트 팀 채팅방"
-                value={groupNameInput}
-                onChange={(e) => setGroupNameInput(e.target.value)}
-                className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs"
-              />
-            </div>
-
-            <input
-              type="text"
-              placeholder="친구 닉네임 검색..."
-              value={groupSearchQuery}
-              onChange={(e) => setGroupSearchQuery(e.target.value)}
-              className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-emerald-500"
-            />
-
-            <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-              <label className="block text-[10px] font-bold text-gray-500">
-                초대 유저 선택 ({selectedGroupUserIds.length}명)
-              </label>
-              {filteredGroupUsers.length === 0 ? (
-                <div className="py-6 text-center text-gray-400 text-[11px]">
-                  {groupSearchQuery ? '검색된 친구가 없습니다.' : '나를 팔로우 중인 유저가 없습니다.'}
-                </div>
-              ) : (
-                filteredGroupUsers.map((u) => {
-                  const isChecked = selectedGroupUserIds.includes(u.id);
-                  const name = u.display_name || u.nickname || '익명';
-
-                  return (
-                    <div
-                      key={u.id}
-                      onClick={() =>
-                        setSelectedGroupUserIds((prev) =>
-                          isChecked ? prev.filter((id) => id !== u.id) : [...prev, u.id]
-                        )
-                      }
-                      className="p-2.5 bg-gray-50 hover:bg-emerald-50/60 rounded-2xl border border-gray-100 flex items-center justify-between cursor-pointer transition"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-7 h-7 bg-emerald-100 text-emerald-800 font-black rounded-full flex items-center justify-center text-[10px]">
-                          {name[0]}
-                        </div>
-                        <span className="font-bold text-gray-800 text-[11px]">{name}</span>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => {}}
-                        className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
-                      />
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            <button
-              onClick={createGroupChat}
-              disabled={selectedGroupUserIds.length < 1}
-              className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition text-xs disabled:opacity-40"
-            >
-              채팅방 만들기 ({selectedGroupUserIds.length + 1}명)
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 유저 검색 모달 */}
+      {/* ================= 1:1 대화 상대 검색 모달 ================= */}
       {isSearchModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl space-y-4 max-h-[80vh] flex flex-col border border-gray-100">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="font-black text-xs text-gray-900">🔍 유저 검색 및 DM 신청</h3>
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-5 w-full max-w-sm space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-black text-sm text-gray-900">1:1 대화 시작</h3>
               <button
+                type="button"
                 onClick={() => setIsSearchModalOpen(false)}
-                className="w-7 h-7 bg-gray-100 hover:bg-gray-200 text-gray-500 rounded-full font-bold flex items-center justify-center text-xs"
+                className="text-gray-400 hover:text-gray-700 font-bold"
               >
                 ✕
               </button>
             </div>
 
-            <form onSubmit={handleSearchUsers} className="flex gap-2">
+            <form onSubmit={handleSearchUsers} className="flex gap-1.5">
               <input
                 type="text"
-                placeholder="닉네임 검색..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="flex-1 px-3 py-2 border border-gray-200 rounded-xl text-xs"
+                placeholder="닉네임 검색"
+                className="flex-1 px-3 py-2 bg-gray-100 rounded-xl text-xs text-gray-900 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={searching}
-                className="px-3.5 py-2 bg-emerald-600 text-white font-bold rounded-xl text-xs"
+                className="px-3.5 py-2 bg-blue-600 text-white font-bold rounded-xl text-xs shrink-0"
               >
-                {searching ? '검색중' : '검색'}
+                {searching ? '...' : '검색'}
               </button>
             </form>
 
-            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
-              {searchResults.length === 0 ? (
-                <div className="py-8 text-center text-gray-400 text-[11px]">
-                  검색된 유저가 없습니다.
-                </div>
-              ) : (
-                searchResults.map((u) => {
-                  const name = u.display_name || u.nickname || '익명';
-
-                  return (
-                    <div
-                      key={u.id}
-                      className="p-3 bg-gray-50 rounded-2xl border border-gray-100 flex items-center justify-between gap-2"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-800 font-black flex items-center justify-center text-xs shrink-0 overflow-hidden">
-                          {u.avatar_url ? (
-                            <img src={u.avatar_url} alt={name} className="w-full h-full object-cover" />
-                          ) : (
-                            name[0]
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="font-bold text-gray-900 text-xs truncate">{name}</div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {u.canDM ? (
-                          <button
-                            onClick={() => startOneOnOneChat(u)}
-                            className="px-2.5 py-1 bg-gray-900 hover:bg-black text-white font-bold rounded-lg text-[10px]"
-                          >
-                            💬 DM
-                          </button>
-                        ) : (
-                          <button
-                            disabled
-                            className="px-2.5 py-1 bg-gray-100 text-gray-400 font-bold rounded-lg text-[10px] cursor-not-allowed"
-                          >
-                            🔒 팔로워 전용
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
+            <div className="max-h-56 overflow-y-auto divide-y divide-gray-100">
+              {searchResults.map((u) => {
+                const name = u.display_name || u.nickname || '익명';
+                return (
+                  <button
+                    key={u.id}
+                    type="button"
+                    onClick={() => handleStartDirectChat(u)}
+                    className="w-full py-2.5 px-2 text-left hover:bg-gray-50 flex items-center justify-between rounded-xl"
+                  >
+                    <span className="font-bold text-xs text-gray-900">{name}</span>
+                    <span className="text-[11px] font-bold text-blue-600">대화하기</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
       )}
-    </div>
-  );
-}
 
-function MessageItem({ msg, isMine, senderName, unreadCount, onReply, onLongPress, renderContent }) {
-  const [dragX, setDragX] = useState(0);
-  const touchStartX = useRef(0);
-  const touchStartY = useRef(0);
-  const longPressTimer = useRef(null);
+      {/* ================= 그룹 대화방 생성 모달 ================= */}
+      {isGroupModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateGroupRoom}
+            className="bg-white rounded-3xl p-5 w-full max-w-sm space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-black text-sm text-gray-900">그룹 대화방 만들기</h3>
+              <button
+                type="button"
+                onClick={() => setIsGroupModalOpen(false)}
+                className="text-gray-400 hover:text-gray-700 font-bold"
+              >
+                ✕
+              </button>
+            </div>
 
-  const formattedTime = new Date(msg.created_at).toLocaleTimeString('ko-KR', {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+            <input
+              type="text"
+              value={groupNameInput}
+              onChange={(e) => setGroupNameInput(e.target.value)}
+              placeholder="그룹방 제목 (선택)"
+              className="w-full px-3 py-2 bg-gray-100 rounded-xl text-xs text-gray-900 focus:outline-none"
+            />
 
-  const handleTouchStart = (e) => {
-    touchStartX.current = e.touches[0].clientX;
-    touchStartY.current = e.touches[0].clientY;
+            <input
+              type="text"
+              value={groupSearchQuery}
+              onChange={(e) => setGroupSearchQuery(e.target.value)}
+              placeholder="멤버 닉네임 필터링"
+              className="w-full px-3 py-2 bg-gray-100 rounded-xl text-xs text-gray-900 focus:outline-none"
+            />
 
-    longPressTimer.current = setTimeout(() => {
-      if (navigator.vibrate) navigator.vibrate(40);
-      onLongPress(msg, isMine, senderName);
-    }, 500);
-  };
+            <div className="max-h-48 overflow-y-auto space-y-1">
+              {availableGroupUsers
+                .filter((u) => {
+                  const n = u.display_name || u.nickname || '';
+                  return n.toLowerCase().includes(groupSearchQuery.toLowerCase());
+                })
+                .map((u) => {
+                  const name = u.display_name || u.nickname || '익명';
+                  const checked = selectedGroupUserIds.includes(u.id);
+                  return (
+                    <label
+                      key={u.id}
+                      className="flex items-center justify-between p-2 rounded-xl hover:bg-gray-50 cursor-pointer"
+                    >
+                      <span className="font-bold text-xs text-gray-800">{name}</span>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setSelectedGroupUserIds((prev) =>
+                            checked ? prev.filter((id) => id !== u.id) : [...prev, u.id]
+                          )
+                        }
+                      />
+                    </label>
+                  );
+                })}
+            </div>
 
-  const handleTouchMove = (e) => {
-    const currentX = e.touches[0].clientX;
-    const currentY = e.touches[0].clientY;
-    const diffX = currentX - touchStartX.current;
-    const diffY = Math.abs(currentY - touchStartY.current);
-
-    if ((Math.abs(diffX) > 8 || diffY > 8) && longPressTimer.current) {
-      clearTimeout(longPressTimer.current);
-      longPressTimer.current = null;
-    }
-
-    if (diffX > 0 && diffX < 100 && diffY < 30) {
-      setDragX(diffX);
-    }
-  };
-
-  const handleTouchEnd = () => {
-    if (longPressTimer.current) {
-      clearTimeout(longPressTimer.current);
-      longPressTimer.current = null;
-    }
-
-    if (dragX > 55) {
-      if (navigator.vibrate) navigator.vibrate(30);
-      onReply(msg, senderName);
-    }
-
-    setDragX(0);
-  };
-
-  return (
-    <div className={`group flex flex-col ${isMine ? 'items-end' : 'items-start'} space-y-0.5 select-none relative`}>
-      {!isMine && (
-        <span className="text-[9.5px] font-bold text-gray-500 ml-1">
-          {senderName}
-        </span>
+            <button
+              type="submit"
+              className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black rounded-xl text-xs"
+            >
+              대화방 생성 ({selectedGroupUserIds.length}명)
+            </button>
+          </form>
+        </div>
       )}
 
-      <div
-        className="relative flex items-end gap-1.5 max-w-[85%] transition-transform duration-75"
-        style={{ transform: `translateX(${dragX}px)` }}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          onLongPress(msg, isMine, senderName);
-        }}
-      >
-        {dragX > 15 && (
-          <div className="absolute -left-6 top-1/2 -translate-y-1/2 text-emerald-600 font-bold text-xs flex items-center">
-            <ReplyIcon className="w-4 h-4" />
-          </div>
-        )}
+      {/* ================= 기존 대화방 친구 초대 모달 ================= */}
+      {isInviteModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-5 w-full max-w-sm space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-black text-sm text-gray-900">친구 초대하기</h3>
+              <button
+                type="button"
+                onClick={() => setIsInviteModalOpen(false)}
+                className="text-gray-400 hover:text-gray-700 font-bold"
+              >
+                ✕
+              </button>
+            </div>
 
-        {isMine && (
-          <div className="flex flex-col items-end text-[9px] text-gray-400 shrink-0 select-none leading-tight">
-            {unreadCount > 0 && (
-              <span className="font-extrabold text-amber-500 text-[10px]">{unreadCount}</span>
-            )}
-            <span>{formattedTime}</span>
-          </div>
-        )}
+            <input
+              type="text"
+              value={inviteSearchQuery}
+              onChange={(e) => setInviteSearchQuery(e.target.value)}
+              placeholder="닉네임 필터링"
+              className="w-full px-3 py-2 bg-gray-100 rounded-xl text-xs text-gray-900 focus:outline-none"
+            />
 
-        <div
-          className={`px-3.5 py-2 rounded-2xl text-[11px] leading-relaxed break-all break-words overflow-hidden ${
-            isMine
-              ? 'bg-emerald-600 text-white rounded-br-none shadow-xs'
-              : 'bg-white text-gray-800 rounded-bl-none border border-gray-100 shadow-2xs'
-          }`}
-        >
-          {renderContent(msg.content, isMine)}
+            <div className="max-h-48 overflow-y-auto space-y-1">
+              {invitableUsers
+                .filter((u) => {
+                  const n = u.display_name || u.nickname || '';
+                  return n.toLowerCase().includes(inviteSearchQuery.toLowerCase());
+                })
+                .map((u) => {
+                  const name = u.display_name || u.nickname || '익명';
+                  const checked = selectedInviteUserIds.includes(u.id);
+                  return (
+                    <label
+                      key={u.id}
+                      className="flex items-center justify-between p-2 rounded-xl hover:bg-gray-50 cursor-pointer"
+                    >
+                      <span className="font-bold text-xs text-gray-800">{name}</span>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setSelectedInviteUserIds((prev) =>
+                            checked ? prev.filter((id) => id !== u.id) : [...prev, u.id]
+                          )
+                        }
+                      />
+                    </label>
+                  );
+                })}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleInviteMembers}
+              className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black rounded-xl text-xs"
+            >
+              초대하기 ({selectedInviteUserIds.length}명)
+            </button>
+          </div>
         </div>
-
-        {!isMine && (
-          <div className="flex flex-col items-start text-[9px] text-gray-400 shrink-0 select-none leading-tight">
-            {unreadCount > 0 && (
-              <span className="font-extrabold text-amber-500 text-[10px]">{unreadCount}</span>
-            )}
-            <span>{formattedTime}</span>
-          </div>
-        )}
-      </div>
+      )}
     </div>
   );
 }
