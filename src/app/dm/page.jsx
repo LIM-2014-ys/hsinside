@@ -2402,4 +2402,3 @@ function MessageItem({ msg, isMine, senderName, unreadCount, onReply, onLongPres
     </div>
   );
 }
-```[cite: 1]
