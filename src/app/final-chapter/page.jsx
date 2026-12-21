@@ -6,29 +6,14 @@ import { supabase } from '@/lib/supabaseClient';
 
 // 졸업식 일시: 2026년 12월 30일 오전 9시 (KST)
 const GRADUATION_DATE = new Date('2026-12-30T09:00:00+09:00');
+const DEV_EMAIL = 'treetowood@goedu.kr';
 
 // 허용 이메일 정규식: 2026ys68[두자리 숫자]@goe.go.kr 또는 treetowood@goedu.kr
 const isAllowedEmail = (email) => {
   if (!email) return false;
   const lower = email.toLowerCase().trim();
-  return /^2026ys68\d{2}@goe\.go\.kr$/.test(lower) || lower === 'treetowood@goedu.kr';
+  return /^2026ys68\d{2}@goe\.go\.kr$/.test(lower) || lower === DEV_EMAIL;
 };
-
-// 반 친구들/선생님 페이지 목록 (실제 반 인원수에 맞게 length 조절)
-const STUDENT_LIST = Array.from({ length: 30 }, (_, i) => {
-  const num = String(i + 1).padStart(2, '0');
-  return {
-    id: `2026ys68${num}@goe.go.kr`,
-    label: `${num}번`,
-    isTeacher: false,
-  };
-});
-
-const RECIPIENTS = [
-  { id: 'all', label: '전체 공용', isTeacher: false },
-  { id: 'treetowood@goedu.kr', label: '선생님 👑', isTeacher: true },
-  ...STUDENT_LIST,
-];
 
 // Egress 절약을 위한 이미지 압축 함수
 const compressImage = (file) =>
@@ -78,7 +63,10 @@ export default function FinalChapterPage() {
 
   const [timeLeft, setTimeLeft] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0, isFinished: false });
 
-  // 현재 선택된 롤링페이퍼 주인 (기본값: 'all')
+  // DB profiles에서 불러온 롤링페이퍼 대상 목록
+  const [recipients, setRecipients] = useState([
+    { id: 'all', label: '전체 공용', isDev: false },
+  ]);
   const [selectedRecipient, setSelectedRecipient] = useState('all');
 
   // 메시지 상태
@@ -102,13 +90,61 @@ export default function FinalChapterPage() {
       setIsAuthorized(isAllowedEmail(currentUser?.email));
       if (currentUser?.user_metadata?.display_name) {
         setAuthor(currentUser.user_metadata.display_name);
+      } else if (currentUser?.user_metadata?.nickname) {
+        setAuthor(currentUser.user_metadata.nickname);
       }
       setAuthChecking(false);
     };
     checkUser();
   }, []);
 
-  // 2. 실시간 카운트다운
+  // 2. profiles 테이블에서 허용된 유저 닉네임만 가볍게 조회
+  useEffect(() => {
+    if (!isAuthorized) return;
+
+    const fetchRecipients = async () => {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('email, display_name, nickname')
+        .or(`email.ilike.2026ys68%@goe.go.kr,email.eq.${DEV_EMAIL}`);
+
+      if (error || !data) {
+        console.error('멤버 목록 불러오기 오류:', error);
+        return;
+      }
+
+      const validProfiles = data
+        .filter((p) => isAllowedEmail(p.email))
+        .map((p) => {
+          const lowerEmail = p.email.toLowerCase().trim();
+          const isDev = lowerEmail === DEV_EMAIL;
+          const baseName = p.display_name || p.nickname || lowerEmail.split('@')[0];
+
+          return {
+            id: lowerEmail,
+            label: isDev ? `${baseName} (개발자) 🛠️` : baseName,
+            rawName: baseName,
+            isDev,
+          };
+        });
+
+      // 개발자를 맨 앞으로 두고 나머지는 이메일/이름 순 정렬
+      validProfiles.sort((a, b) => {
+        if (a.isDev && !b.isDev) return -1;
+        if (!a.isDev && b.isDev) return 1;
+        return a.label.localeCompare(b.label, 'ko');
+      });
+
+      setRecipients([
+        { id: 'all', label: '전체 공용', rawName: '전체 공용', isDev: false },
+        ...validProfiles,
+      ]);
+    };
+
+    fetchRecipients();
+  }, [isAuthorized]);
+
+  // 3. 실시간 카운트다운
   useEffect(() => {
     const updateCountdown = () => {
       const now = new Date();
@@ -130,7 +166,7 @@ export default function FinalChapterPage() {
     return () => clearInterval(timer);
   }, []);
 
-  // 3. 선택된 사람의 롤링페이퍼만 조회 (Egress 최소화)
+  // 4. 선택된 사람의 롤링페이퍼만 조회 (Egress 최소화)
   const fetchMessages = useCallback(async (recipientId) => {
     if (!isAuthorized) return;
     setLoadingMsgs(true);
@@ -176,7 +212,7 @@ export default function FinalChapterPage() {
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  // 4. 메시지 및 압축 이미지 업로드
+  // 5. 메시지 및 압축 이미지 업로드
   const handleAddMessage = async (e) => {
     e.preventDefault();
     if ((!text.trim() && !selectedFile) || submitting || !isAuthorized) return;
@@ -232,7 +268,6 @@ export default function FinalChapterPage() {
     }
   };
 
-  // 로딩 화면
   if (authChecking) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center text-xs font-bold text-gray-400">
@@ -241,7 +276,6 @@ export default function FinalChapterPage() {
     );
   }
 
-  // 접근 차단 화면
   if (!isAuthorized) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
@@ -251,7 +285,7 @@ export default function FinalChapterPage() {
           <p className="text-xs text-gray-500 leading-relaxed">
             <strong>HS: 6-8 final chapter</strong>는<br />
             6학년 8반 전용 계정(<span className="font-mono text-[11px]">2026ys68XX@goe.go.kr</span>)과<br />
-            선생님 계정만 입장할 수 있습니다.
+            개발자 계정만 입장할 수 있습니다.
           </p>
           <div className="pt-2 flex flex-col gap-2">
             <Link
@@ -266,7 +300,7 @@ export default function FinalChapterPage() {
     );
   }
 
-  const currentRecipientInfo = RECIPIENTS.find((r) => r.id === selectedRecipient) || RECIPIENTS[0];
+  const currentRecipientInfo = recipients.find((r) => r.id === selectedRecipient) || recipients[0];
   const galleryPhotos = messages.filter((m) => m.image_url);
 
   return (
@@ -313,14 +347,14 @@ export default function FinalChapterPage() {
       </section>
 
       <main className="max-w-3xl mx-auto px-4 mt-6 space-y-6">
-        {/* 사람별 롤링페이퍼 선택 탭 */}
+        {/* 사람별 롤링페이퍼 선택 탭 (닉네임 자동 표시) */}
         <section className="bg-white border border-gray-200 rounded-3xl p-4 sm:p-5 shadow-2xs space-y-3">
           <h2 className="text-xs font-black text-gray-900 flex items-center gap-1.5">
             <span>👥</span>
             <span>누구의 롤링페이퍼를 볼까요?</span>
           </h2>
           <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pr-1">
-            {RECIPIENTS.map((item) => {
+            {recipients.map((item) => {
               const isSelected = selectedRecipient === item.id;
               return (
                 <button
@@ -330,8 +364,8 @@ export default function FinalChapterPage() {
                   className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition border ${
                     isSelected
                       ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                      : item.isTeacher
-                      ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                      : item.isDev
+                      ? 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
                       : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
                   }`}
                 >
@@ -376,7 +410,7 @@ export default function FinalChapterPage() {
 
             <textarea
               rows={3}
-              placeholder={`${currentRecipientInfo.label}에게 전하고 싶은 한마디를 남겨보세요.`}
+              placeholder={`${currentRecipientInfo.rawName || currentRecipientInfo.label}에게 전하고 싶은 한마디를 남겨보세요.`}
               value={text}
               onChange={(e) => setText(e.target.value)}
               className="w-full p-3 bg-white border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-emerald-500 resize-none"
@@ -400,7 +434,7 @@ export default function FinalChapterPage() {
               disabled={(!text.trim() && !selectedFile) || submitting}
               className="w-full h-10 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-bold rounded-xl text-xs transition"
             >
-              {submitting ? '저장 중...' : `${currentRecipientInfo.label}에게 남기기`}
+              {submitting ? '저장 중...' : `${currentRecipientInfo.rawName || currentRecipientInfo.label}에게 남기기`}
             </button>
           </form>
 
