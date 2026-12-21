@@ -461,7 +461,7 @@ export default function FinalChapterPage() {
                 onChange={(e) => setAgreedAge14(e.target.checked)}
                 className="mt-0.5 w-4 h-4 accent-emerald-600 rounded"
               />
-              <span className="font-bold">만 14세 이상입니다.</span>
+              <span className="font-bold">만 14세 이상입니다. 또는 법정 대리인의 동의를 받았습니다.</span>
             </label>
 
             <label className="flex items-start gap-2.5 cursor-pointer text-xs text-gray-800">
@@ -476,7 +476,7 @@ export default function FinalChapterPage() {
           </div>
 
           <p className="text-[10.5px] text-gray-400 leading-relaxed text-center">
-            사진 업로드나 초상권 동의가 고민될 경우, 부모님이나 선생님과 먼저 상의한 뒤 진행해 주세요.
+            만 14세 미만일 경우 법정대리인의 동의를 받고 체크해주세요.
           </p>
 
           <button
