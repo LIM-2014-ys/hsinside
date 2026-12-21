@@ -8,12 +8,37 @@ import { supabase } from '@/lib/supabaseClient';
 const GRADUATION_DATE = new Date('2026-12-30T09:00:00+09:00');
 const DEV_EMAIL = 'treetowood@goedu.kr';
 
-// 허용 이메일 정규식: 2026ys68[두자리 숫자]@goe.go.kr 또는 treetowood@goedu.kr
+// 허용 이메일 정규식: 2026ys68[01~24]@goe.go.kr 또는 treetowood@goedu.kr
 const isAllowedEmail = (email) => {
   if (!email) return false;
   const lower = email.toLowerCase().trim();
-  return /^2026ys68\d{2}@goe\.go\.kr$/.test(lower) || lower === DEV_EMAIL;
+  if (lower === DEV_EMAIL) return true;
+  const match = lower.match(/^2026ys68(\d{2})@goe\.go\.kr$/);
+  if (!match) return false;
+  const num = Number(match[1]);
+  return num >= 1 && num <= 24;
 };
+
+// 이메일에서 번호(1~24) 자동 추출
+const extractStudentNumber = (email) => {
+  if (!email) return null;
+  const match = email.toLowerCase().trim().match(/^2026ys68(\d{2})@goe\.go\.kr$/);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return num >= 1 && num <= 24 ? num : null;
+};
+
+// 1~24번 기본 슬롯 생성
+const BASE_STUDENT_SLOTS = Array.from({ length: 24 }, (_, i) => {
+  const num = i + 1;
+  const padded = String(num).padStart(2, '0');
+  return {
+    id: `2026ys68${padded}@goe.go.kr`,
+    number: num,
+    defaultLabel: `${padded}번`,
+    isDev: false,
+  };
+});
 
 // Egress 절약을 위한 이미지 압축 함수
 const compressImage = (file) =>
@@ -61,18 +86,23 @@ export default function FinalChapterPage() {
   const [authChecking, setAuthChecking] = useState(true);
   const [isAuthorized, setIsAuthorized] = useState(false);
 
+  // 동의 & 내 프로필 상태
+  const [hasAgreed, setHasAgreed] = useState(false);
+  const [agreedAge14, setAgreedAge14] = useState(false);
+  const [agreedPortrait, setAgreedPortrait] = useState(false);
+  const [myNickname, setMyNickname] = useState('');
+  const [myNumber, setMyNumber] = useState('');
+  const [savingConsent, setSavingConsent] = useState(false);
+
   const [timeLeft, setTimeLeft] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0, isFinished: false });
 
-  // DB profiles에서 불러온 롤링페이퍼 대상 목록
-  const [recipients, setRecipients] = useState([
-    { id: 'all', label: '전체 공용', isDev: false },
-  ]);
+  // 동의 완료된 멤버 목록 (이메일 -> { nickname, student_number })
+  const [membersMap, setMembersMap] = useState({});
   const [selectedRecipient, setSelectedRecipient] = useState('all');
 
-  // 메시지 상태
+  // 롤링페이퍼 메시지 상태
   const [messages, setMessages] = useState([]);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
-  const [author, setAuthor] = useState('');
   const [text, setText] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
   const [previewImage, setPreviewImage] = useState(null);
@@ -81,70 +111,71 @@ export default function FinalChapterPage() {
 
   const [lightboxImage, setLightboxImage] = useState(null);
 
-  // 1. 로그인 및 이메일 권한 체크
+  // 1. 로그인, 이메일 권한, 기존 동의 여부 확인
   useEffect(() => {
     const checkUser = async () => {
       const { data: { session } } = await supabase.auth.getSession();
       const currentUser = session?.user || null;
+      const email = currentUser?.email?.toLowerCase().trim() || '';
+
       setUser(currentUser);
-      setIsAuthorized(isAllowedEmail(currentUser?.email));
-      if (currentUser?.user_metadata?.display_name) {
-        setAuthor(currentUser.user_metadata.display_name);
-      } else if (currentUser?.user_metadata?.nickname) {
-        setAuthor(currentUser.user_metadata.nickname);
+      const allowed = isAllowedEmail(email);
+      setIsAuthorized(allowed);
+
+      if (allowed) {
+        const autoNum = extractStudentNumber(email);
+        if (autoNum) setMyNumber(String(autoNum));
+
+        // 1차로 localStorage 확인 (빠른 로딩)
+        const cacheKey = `fc_consent_${email}`;
+        try {
+          const cached = localStorage.getItem(cacheKey);
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (parsed.agreed_age_14 && parsed.agreed_portrait && parsed.nickname) {
+              setMyNickname(parsed.nickname);
+              if (parsed.student_number) setMyNumber(String(parsed.student_number));
+              setHasAgreed(true);
+            }
+          }
+        } catch {}
+
+        // 2차로 DB에서 전체 동의 멤버 목록 조회
+        const { data: members } = await supabase
+          .from('final_chapter_members')
+          .select('email, student_number, nickname, agreed_age_14, agreed_portrait');
+
+        if (members) {
+          const map = {};
+          members.forEach((m) => {
+            const lower = m.email.toLowerCase().trim();
+            map[lower] = m;
+            if (lower === email && m.agreed_age_14 && m.agreed_portrait) {
+              setMyNickname(m.nickname);
+              if (m.student_number) setMyNumber(String(m.student_number));
+              setHasAgreed(true);
+              try {
+                localStorage.setItem(cacheKey, JSON.stringify(m));
+              } catch {}
+            }
+          });
+          setMembersMap(map);
+        }
+
+        // 아직 미동의 시 기존 프로필 닉네임을 기본 입력값으로 채워둠
+        const defaultNick =
+          currentUser?.user_metadata?.display_name ||
+          currentUser?.user_metadata?.nickname ||
+          '';
+        setMyNickname((prev) => prev || defaultNick);
       }
+
       setAuthChecking(false);
     };
     checkUser();
   }, []);
 
-  // 2. profiles 테이블에서 허용된 유저 닉네임만 가볍게 조회
-  useEffect(() => {
-    if (!isAuthorized) return;
-
-    const fetchRecipients = async () => {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('email, display_name, nickname')
-        .or(`email.ilike.2026ys68%@goe.go.kr,email.eq.${DEV_EMAIL}`);
-
-      if (error || !data) {
-        console.error('멤버 목록 불러오기 오류:', error);
-        return;
-      }
-
-      const validProfiles = data
-        .filter((p) => isAllowedEmail(p.email))
-        .map((p) => {
-          const lowerEmail = p.email.toLowerCase().trim();
-          const isDev = lowerEmail === DEV_EMAIL;
-          const baseName = p.display_name || p.nickname || lowerEmail.split('@')[0];
-
-          return {
-            id: lowerEmail,
-            label: isDev ? `${baseName} (개발자) 🛠️` : baseName,
-            rawName: baseName,
-            isDev,
-          };
-        });
-
-      // 개발자를 맨 앞으로 두고 나머지는 이메일/이름 순 정렬
-      validProfiles.sort((a, b) => {
-        if (a.isDev && !b.isDev) return -1;
-        if (!a.isDev && b.isDev) return 1;
-        return a.label.localeCompare(b.label, 'ko');
-      });
-
-      setRecipients([
-        { id: 'all', label: '전체 공용', rawName: '전체 공용', isDev: false },
-        ...validProfiles,
-      ]);
-    };
-
-    fetchRecipients();
-  }, [isAuthorized]);
-
-  // 3. 실시간 카운트다운
+  // 2. 실시간 카운트다운
   useEffect(() => {
     const updateCountdown = () => {
       const now = new Date();
@@ -166,9 +197,52 @@ export default function FinalChapterPage() {
     return () => clearInterval(timer);
   }, []);
 
-  // 4. 선택된 사람의 롤링페이퍼만 조회 (Egress 최소화)
+  // 3. 동의 및 닉네임 저장 처리
+  const handleConsentSubmit = async (e) => {
+    e.preventDefault();
+    if (!agreedAge14 || !agreedPortrait || !myNickname.trim() || !user?.email) return;
+
+    const lowerEmail = user.email.toLowerCase().trim();
+    const isDev = lowerEmail === DEV_EMAIL;
+    const parsedNum = isDev ? null : Number(myNumber);
+
+    if (!isDev && (!parsedNum || parsedNum < 1 || parsedNum > 24)) {
+      alert('1번부터 24번 사이의 번호를 선택해 주세요.');
+      return;
+    }
+
+    setSavingConsent(true);
+    try {
+      const payload = {
+        email: lowerEmail,
+        student_number: parsedNum,
+        nickname: myNickname.trim(),
+        agreed_age_14: true,
+        agreed_portrait: true,
+      };
+
+      const { error } = await supabase
+        .from('final_chapter_members')
+        .upsert(payload, { onConflict: 'email' });
+
+      if (error) throw error;
+
+      setMembersMap((prev) => ({ ...prev, [lowerEmail]: payload }));
+      setHasAgreed(true);
+      try {
+        localStorage.setItem(`fc_consent_${lowerEmail}`, JSON.stringify(payload));
+      } catch {}
+    } catch (err) {
+      console.error('동의 저장 오류:', err);
+      alert('저장에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      setSavingConsent(false);
+    }
+  };
+
+  // 4. 선택된 사람의 롤링페이퍼만 조회
   const fetchMessages = useCallback(async (recipientId) => {
-    if (!isAuthorized) return;
+    if (!isAuthorized || !hasAgreed) return;
     setLoadingMsgs(true);
     try {
       const { data, error } = await supabase
@@ -185,13 +259,13 @@ export default function FinalChapterPage() {
     } finally {
       setLoadingMsgs(false);
     }
-  }, [isAuthorized]);
+  }, [isAuthorized, hasAgreed]);
 
   useEffect(() => {
-    if (isAuthorized) {
+    if (isAuthorized && hasAgreed) {
       fetchMessages(selectedRecipient);
     }
-  }, [isAuthorized, selectedRecipient, fetchMessages]);
+  }, [isAuthorized, hasAgreed, selectedRecipient, fetchMessages]);
 
   const handleImageChange = (e) => {
     const file = e.target.files?.[0];
@@ -212,10 +286,10 @@ export default function FinalChapterPage() {
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  // 5. 메시지 및 압축 이미지 업로드
+  // 5. 롤링페이퍼 작성 (동의 시 등록한 닉네임으로 자동 표시)
   const handleAddMessage = async (e) => {
     e.preventDefault();
-    if ((!text.trim() && !selectedFile) || submitting || !isAuthorized) return;
+    if ((!text.trim() && !selectedFile) || submitting || !isAuthorized || !hasAgreed) return;
 
     setSubmitting(true);
     try {
@@ -229,7 +303,7 @@ export default function FinalChapterPage() {
         const { error: uploadErr } = await supabase.storage
           .from('final-chapter')
           .upload(filePath, compressed, {
-            cacheControl: '31536000', // 1년 브라우저 캐시 (Egress 절감)
+            cacheControl: '31536000',
             upsert: false,
           });
 
@@ -246,8 +320,8 @@ export default function FinalChapterPage() {
         .insert([
           {
             recipient_email: selectedRecipient,
-            author: author.trim() || '익명',
-            author_email: user?.email || null,
+            author: myNickname.trim() || '익명',
+            author_email: user?.email?.toLowerCase().trim() || null,
             text: text.trim() || null,
             image_url: imageUrl,
           },
@@ -268,6 +342,29 @@ export default function FinalChapterPage() {
     }
   };
 
+  // 사람별 탭 목록 구성 (전체 공용 + 개발자 + 1~24번, 동의 완료 시 닉네임으로 표시)
+  const devMember = membersMap[DEV_EMAIL];
+  const recipients = [
+    { id: 'all', label: '전체 공용', rawName: '전체 공용', isDev: false },
+    {
+      id: DEV_EMAIL,
+      label: devMember?.nickname ? `${devMember.nickname} (개발자)` : '개발자',
+      rawName: devMember?.nickname || '개발자',
+      isDev: true,
+    },
+    ...BASE_STUDENT_SLOTS.map((slot) => {
+      const m = membersMap[slot.id];
+      const displayName = m?.nickname || slot.defaultLabel;
+      return {
+        id: slot.id,
+        label: displayName,
+        rawName: displayName,
+        isDev: false,
+      };
+    }),
+  ];
+
+  // 로딩 중
   if (authChecking) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center text-xs font-bold text-gray-400">
@@ -276,6 +373,7 @@ export default function FinalChapterPage() {
     );
   }
 
+  // 접근 불가 계정
   if (!isAuthorized) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
@@ -284,18 +382,111 @@ export default function FinalChapterPage() {
           <h1 className="text-base font-black text-gray-900">접근이 제한된 페이지입니다</h1>
           <p className="text-xs text-gray-500 leading-relaxed">
             <strong>HS: 6-8 final chapter</strong>는<br />
-            6학년 8반 전용 계정(<span className="font-mono text-[11px]">2026ys68XX@goe.go.kr</span>)과<br />
+            6학년 8반 전용 계정(<span className="font-mono text-[11px]">2026ys6801~24@goe.go.kr</span>)과<br />
             개발자 계정만 입장할 수 있습니다.
           </p>
-          <div className="pt-2 flex flex-col gap-2">
-            <Link
-              href="/"
-              className="w-full py-2.5 bg-gray-900 hover:bg-black text-white rounded-xl text-xs font-bold transition"
-            >
-              홈으로 돌아가기
-            </Link>
-          </div>
+          <Link
+            href="/"
+            className="block w-full py-2.5 bg-gray-900 hover:bg-black text-white rounded-xl text-xs font-bold transition"
+          >
+            홈으로 돌아가기
+          </Link>
         </div>
+      </div>
+    );
+  }
+
+  // 최초 입장 시 동의 및 닉네임 설정 화면
+  if (!hasAgreed) {
+    const isDevUser = user?.email?.toLowerCase().trim() === DEV_EMAIL;
+    const canEnter =
+      agreedAge14 &&
+      agreedPortrait &&
+      myNickname.trim().length > 0 &&
+      (isDevUser || (Number(myNumber) >= 1 && Number(myNumber) <= 24));
+
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+        <form
+          onSubmit={handleConsentSubmit}
+          className="max-w-sm w-full bg-white border border-gray-200 rounded-3xl p-6 space-y-5 shadow-sm"
+        >
+          <div className="text-center space-y-1.5">
+            <span className="inline-block px-2.5 py-0.5 bg-emerald-50 text-emerald-700 rounded-full text-[10px] font-black">
+              HS: 6-8 final chapter
+            </span>
+            <h1 className="text-base font-black text-gray-900">입장 동의 및 닉네임 설정</h1>
+            <p className="text-[11px] text-gray-500">
+              최초 1회만 동의하면 이후에는 설정한 닉네임으로 바로 입장합니다.
+            </p>
+          </div>
+
+          <div className="space-y-3">
+            {!isDevUser && (
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 mb-1">내 번호 (1~24번)</label>
+                <select
+                  value={myNumber}
+                  onChange={(e) => setMyNumber(e.target.value)}
+                  className="w-full h-10 px-3 bg-gray-50 border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="">번호 선택</option>
+                  {BASE_STUDENT_SLOTS.map((s) => (
+                    <option key={s.number} value={s.number}>
+                      {s.defaultLabel}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-bold text-gray-700 mb-1">사용할 닉네임</label>
+              <input
+                type="text"
+                maxLength={20}
+                placeholder="다른 친구들에게 보일 닉네임 입력"
+                value={myNickname}
+                onChange={(e) => setMyNickname(e.target.value)}
+                className="w-full h-10 px-3 bg-gray-50 border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2.5 bg-gray-50 p-3.5 rounded-2xl border border-gray-200">
+            <label className="flex items-start gap-2.5 cursor-pointer text-xs text-gray-800">
+              <input
+                type="checkbox"
+                checked={agreedAge14}
+                onChange={(e) => setAgreedAge14(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-emerald-600 rounded"
+              />
+              <span className="font-bold">만 14세 이상입니다.</span>
+            </label>
+
+            <label className="flex items-start gap-2.5 cursor-pointer text-xs text-gray-800">
+              <input
+                type="checkbox"
+                checked={agreedPortrait}
+                onChange={(e) => setAgreedPortrait(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-emerald-600 rounded"
+              />
+              <span className="font-bold">초상권 이용에 동의합니다.</span>
+            </label>
+          </div>
+
+          <p className="text-[10.5px] text-gray-400 leading-relaxed text-center">
+            사진 업로드나 초상권 동의가 고민될 경우, 부모님이나 선생님과 먼저 상의한 뒤 진행해 주세요.
+          </p>
+
+          <button
+            type="submit"
+            disabled={!canEnter || savingConsent}
+            className="w-full h-10 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-bold rounded-xl text-xs transition"
+          >
+            {savingConsent ? '저장 중...' : '동의하고 입장하기'}
+          </button>
+        </form>
       </div>
     );
   }
@@ -308,9 +499,15 @@ export default function FinalChapterPage() {
       {/* 상단 히어로 & D-Day 카운트다운 */}
       <section className="bg-white border-b border-gray-200 px-4 py-10 sm:py-14 text-center">
         <div className="max-w-2xl mx-auto space-y-4">
-          <span className="inline-block px-3 py-1 bg-emerald-50 text-emerald-700 rounded-full text-[11px] font-black tracking-wide uppercase">
-            Graduation Archive · 2026.12.30 09:00
-          </span>
+          <div className="flex items-center justify-center gap-2">
+            <span className="inline-block px-3 py-1 bg-emerald-50 text-emerald-700 rounded-full text-[11px] font-black tracking-wide uppercase">
+              Graduation Archive · 2026.12.30 09:00
+            </span>
+            <span className="inline-block px-3 py-1 bg-gray-100 text-gray-700 rounded-full text-[11px] font-bold">
+              내 닉네임: {myNickname}
+            </span>
+          </div>
+
           <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-gray-900">
             HS: 6-8 final chapter
           </h1>
@@ -347,13 +544,13 @@ export default function FinalChapterPage() {
       </section>
 
       <main className="max-w-3xl mx-auto px-4 mt-6 space-y-6">
-        {/* 사람별 롤링페이퍼 선택 탭 (닉네임 자동 표시) */}
+        {/* 사람별 롤링페이퍼 선택 탭 (01~24번, 동의 시 닉네임으로 자동 변경) */}
         <section className="bg-white border border-gray-200 rounded-3xl p-4 sm:p-5 shadow-2xs space-y-3">
           <h2 className="text-xs font-black text-gray-900 flex items-center gap-1.5">
             <span>👥</span>
             <span>누구의 롤링페이퍼를 볼까요?</span>
           </h2>
-          <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pr-1">
+          <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto pr-1">
             {recipients.map((item) => {
               const isSelected = selectedRecipient === item.id;
               return (
@@ -389,14 +586,10 @@ export default function FinalChapterPage() {
           </div>
 
           <form onSubmit={handleAddMessage} className="space-y-3 bg-gray-50 p-4 rounded-2xl border border-gray-200">
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                placeholder="보내는 사람 (비우면 익명)"
-                value={author}
-                onChange={(e) => setAuthor(e.target.value)}
-                className="flex-1 min-w-0 h-9 px-3 bg-white border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-emerald-500"
-              />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-gray-700">
+                작성자: <span className="text-emerald-700">{myNickname}</span>
+              </span>
               <input ref={fileInputRef} type="file" accept="image/*" onChange={handleImageChange} className="hidden" />
               <button
                 type="button"
@@ -410,7 +603,7 @@ export default function FinalChapterPage() {
 
             <textarea
               rows={3}
-              placeholder={`${currentRecipientInfo.rawName || currentRecipientInfo.label}에게 전하고 싶은 한마디를 남겨보세요.`}
+              placeholder={`${currentRecipientInfo.rawName}에게 전하고 싶은 한마디를 남겨보세요.`}
               value={text}
               onChange={(e) => setText(e.target.value)}
               className="w-full p-3 bg-white border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-emerald-500 resize-none"
@@ -434,7 +627,7 @@ export default function FinalChapterPage() {
               disabled={(!text.trim() && !selectedFile) || submitting}
               className="w-full h-10 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-bold rounded-xl text-xs transition"
             >
-              {submitting ? '저장 중...' : `${currentRecipientInfo.rawName || currentRecipientInfo.label}에게 남기기`}
+              {submitting ? '저장 중...' : `${currentRecipientInfo.rawName}에게 남기기`}
             </button>
           </form>
 
