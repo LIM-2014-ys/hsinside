@@ -1,241 +1,356 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
+import { supabase } from '@/lib/supabaseClient';
 
 // 졸업식 일시: 2026년 12월 30일 오전 9시 (KST)
 const GRADUATION_DATE = new Date('2026-12-30T09:00:00+09:00');
 
-const TIMELINE_EVENTS = [
-  { date: '2026.03', title: '새로운 시작', desc: '6학년 8반 첫 만남과 자리 뽑기' },
-  { date: '2026.05', title: '체육대회 & 봄 소풍', desc: '모두 한마음으로 응원했던 하루' },
-  { date: '2026.10', title: '가을 현장체험학습', desc: '웃음이 끊이지 않았던 마지막 여행' },
-  { date: '2026.12.30', title: 'Final Chapter (졸업식)', desc: '오전 9시, 우리의 마지막 기록' },
+// 허용 이메일 정규식: 2026ys68[두자리 숫자]@goe.go.kr 또는 treetowood@goedu.kr
+const isAllowedEmail = (email) => {
+  if (!email) return false;
+  const lower = email.toLowerCase().trim();
+  return /^2026ys68\d{2}@goe\.go\.kr$/.test(lower) || lower === 'treetowood@goedu.kr';
+};
+
+// 반 친구들/선생님 페이지 목록 (실제 반 인원수에 맞게 length 조절)
+const STUDENT_LIST = Array.from({ length: 30 }, (_, i) => {
+  const num = String(i + 1).padStart(2, '0');
+  return {
+    id: `2026ys68${num}@goe.go.kr`,
+    label: `${num}번`,
+    isTeacher: false,
+  };
+});
+
+const RECIPIENTS = [
+  { id: 'all', label: '전체 공용', isTeacher: false },
+  { id: 'treetowood@goedu.kr', label: '선생님 👑', isTeacher: true },
+  ...STUDENT_LIST,
 ];
 
-const INITIAL_MESSAGES = [
-  {
-    id: 1,
-    author: '반장',
-    text: '1년 동안 다들 고생 많았고 중학교 가서도 꼭 연락해!',
-    imageUrl: null,
-    createdAt: '2026.12.21',
-  },
-  {
-    id: 2,
-    author: '익명',
-    text: '6-8반이라서 정말 재밌었어. 잊지 못할 거야.',
-    imageUrl: null,
-    createdAt: '2026.12.21',
-  },
-];
+// Egress 절약을 위한 이미지 압축 함수
+const compressImage = (file) =>
+  new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const MAX = 1024;
+      let { width, height } = img;
+      if (width > MAX || height > MAX) {
+        if (width > height) {
+          height = Math.round((height * MAX) / width);
+          width = MAX;
+        } else {
+          width = Math.round((width * MAX) / height);
+          height = MAX;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        (blob) => {
+          if (blob && blob.size < file.size) {
+            resolve(new File([blob], `${Date.now()}.webp`, { type: 'image/webp' }));
+          } else {
+            resolve(file);
+          }
+        },
+        'image/webp',
+        0.72
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(file);
+    };
+    img.src = url;
+  });
 
 export default function FinalChapterPage() {
+  const [user, setUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [isAuthorized, setIsAuthorized] = useState(false);
+
   const [timeLeft, setTimeLeft] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0, isFinished: false });
 
-  // 롤링페이퍼 상태
-  const [messages, setMessages] = useState(INITIAL_MESSAGES);
+  // 현재 선택된 롤링페이퍼 주인 (기본값: 'all')
+  const [selectedRecipient, setSelectedRecipient] = useState('all');
+
+  // 메시지 상태
+  const [messages, setMessages] = useState([]);
+  const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [author, setAuthor] = useState('');
   const [text, setText] = useState('');
+  const [selectedFile, setSelectedFile] = useState(null);
   const [previewImage, setPreviewImage] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
   const fileInputRef = useRef(null);
 
-  // 사진 크게 보기 모달 상태
   const [lightboxImage, setLightboxImage] = useState(null);
 
-  // 실시간 카운트다운 계산
+  // 1. 로그인 및 이메일 권한 체크
+  useEffect(() => {
+    const checkUser = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      const currentUser = session?.user || null;
+      setUser(currentUser);
+      setIsAuthorized(isAllowedEmail(currentUser?.email));
+      if (currentUser?.user_metadata?.display_name) {
+        setAuthor(currentUser.user_metadata.display_name);
+      }
+      setAuthChecking(false);
+    };
+    checkUser();
+  }, []);
+
+  // 2. 실시간 카운트다운
   useEffect(() => {
     const updateCountdown = () => {
       const now = new Date();
       const diff = GRADUATION_DATE.getTime() - now.getTime();
-
       if (diff <= 0) {
         setTimeLeft({ days: 0, hours: 0, minutes: 0, seconds: 0, isFinished: true });
         return;
       }
-
-      const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-      const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
-      const minutes = Math.floor((diff / (1000 * 60)) % 60);
-      const seconds = Math.floor((diff / 1000) % 60);
-
-      setTimeLeft({ days, hours, minutes, seconds, isFinished: false });
+      setTimeLeft({
+        days: Math.floor(diff / (1000 * 60 * 60 * 24)),
+        hours: Math.floor((diff / (1000 * 60 * 60)) % 24),
+        minutes: Math.floor((diff / (1000 * 60)) % 60),
+        seconds: Math.floor((diff / 1000) % 60),
+        isFinished: false,
+      });
     };
-
     updateCountdown();
     const timer = setInterval(updateCountdown, 1000);
     return () => clearInterval(timer);
   }, []);
 
-  // 사진 선택 시 미리보기 생성 (Data URL)
+  // 3. 선택된 사람의 롤링페이퍼만 조회 (Egress 최소화)
+  const fetchMessages = useCallback(async (recipientId) => {
+    if (!isAuthorized) return;
+    setLoadingMsgs(true);
+    try {
+      const { data, error } = await supabase
+        .from('final_chapter_messages')
+        .select('id, recipient_email, author, author_email, text, image_url, created_at')
+        .eq('recipient_email', recipientId)
+        .order('created_at', { ascending: false })
+        .limit(100);
+
+      if (error) throw error;
+      setMessages(data || []);
+    } catch (err) {
+      console.error('롤링페이퍼 불러오기 오류:', err);
+    } finally {
+      setLoadingMsgs(false);
+    }
+  }, [isAuthorized]);
+
+  useEffect(() => {
+    if (isAuthorized) {
+      fetchMessages(selectedRecipient);
+    }
+  }, [isAuthorized, selectedRecipient, fetchMessages]);
+
   const handleImageChange = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
     if (!file.type.startsWith('image/')) {
       alert('이미지 파일만 업로드할 수 있습니다.');
       return;
     }
-
+    setSelectedFile(file);
     const reader = new FileReader();
-    reader.onloadend = () => {
-      setPreviewImage(reader.result);
-    };
+    reader.onloadend = () => setPreviewImage(reader.result);
     reader.readAsDataURL(file);
   };
 
   const handleRemovePreview = () => {
+    setSelectedFile(null);
     setPreviewImage(null);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  // 4. 메시지 및 압축 이미지 업로드
+  const handleAddMessage = async (e) => {
+    e.preventDefault();
+    if ((!text.trim() && !selectedFile) || submitting || !isAuthorized) return;
+
+    setSubmitting(true);
+    try {
+      let imageUrl = null;
+
+      if (selectedFile) {
+        const compressed = await compressImage(selectedFile);
+        const ext = compressed.name.split('.').pop() || 'webp';
+        const filePath = `${selectedRecipient.replace(/[@.]/g, '_')}/${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
+
+        const { error: uploadErr } = await supabase.storage
+          .from('final-chapter')
+          .upload(filePath, compressed, {
+            cacheControl: '31536000', // 1년 브라우저 캐시 (Egress 절감)
+            upsert: false,
+          });
+
+        if (uploadErr) throw uploadErr;
+
+        const { data: urlData } = supabase.storage
+          .from('final-chapter')
+          .getPublicUrl(filePath);
+        imageUrl = urlData.publicUrl;
+      }
+
+      const { data, error } = await supabase
+        .from('final_chapter_messages')
+        .insert([
+          {
+            recipient_email: selectedRecipient,
+            author: author.trim() || '익명',
+            author_email: user?.email || null,
+            text: text.trim() || null,
+            image_url: imageUrl,
+          },
+        ])
+        .select('id, recipient_email, author, author_email, text, image_url, created_at')
+        .single();
+
+      if (error) throw error;
+
+      setMessages((prev) => [data, ...prev]);
+      setText('');
+      handleRemovePreview();
+    } catch (err) {
+      console.error('작성 오류:', err);
+      alert('작성에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleAddMessage = (e) => {
-    e.preventDefault();
-    if (!text.trim() && !previewImage) return;
+  // 로딩 화면
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center text-xs font-bold text-gray-400">
+        권한 확인 중...
+      </div>
+    );
+  }
 
-    const today = new Date();
-    const dateStr = `${today.getFullYear()}.${String(today.getMonth() + 1).padStart(2, '0')}.${String(today.getDate()).padStart(2, '0')}`;
+  // 접근 차단 화면
+  if (!isAuthorized) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+        <div className="max-w-sm w-full bg-white border border-gray-200 rounded-3xl p-6 text-center space-y-4 shadow-sm">
+          <div className="text-4xl">🔒</div>
+          <h1 className="text-base font-black text-gray-900">접근이 제한된 페이지입니다</h1>
+          <p className="text-xs text-gray-500 leading-relaxed">
+            <strong>HS: 6-8 final chapter</strong>는<br />
+            6학년 8반 전용 계정(<span className="font-mono text-[11px]">2026ys68XX@goe.go.kr</span>)과<br />
+            선생님 계정만 입장할 수 있습니다.
+          </p>
+          <div className="pt-2 flex flex-col gap-2">
+            <Link
+              href="/"
+              className="w-full py-2.5 bg-gray-900 hover:bg-black text-white rounded-xl text-xs font-bold transition"
+            >
+              홈으로 돌아가기
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
-    const newMsg = {
-      id: Date.now(),
-      author: author.trim() || '익명',
-      text: text.trim(),
-      imageUrl: previewImage,
-      createdAt: dateStr,
-    };
-
-    setMessages((prev) => [newMsg, ...prev]);
-    setAuthor('');
-    setText('');
-    handleRemovePreview();
-  };
-
-  // 사진이 첨부된 항목들만 모아서 갤러리로 표시
-  const galleryPhotos = messages.filter((m) => m.imageUrl);
+  const currentRecipientInfo = RECIPIENTS.find((r) => r.id === selectedRecipient) || RECIPIENTS[0];
+  const galleryPhotos = messages.filter((m) => m.image_url);
 
   return (
     <div className="min-h-screen bg-gray-50 text-gray-900 pb-20">
       {/* 상단 히어로 & D-Day 카운트다운 */}
-      <section className="bg-white border-b border-gray-200 px-4 py-12 sm:py-16 text-center">
-        <div className="max-w-2xl mx-auto space-y-5">
+      <section className="bg-white border-b border-gray-200 px-4 py-10 sm:py-14 text-center">
+        <div className="max-w-2xl mx-auto space-y-4">
           <span className="inline-block px-3 py-1 bg-emerald-50 text-emerald-700 rounded-full text-[11px] font-black tracking-wide uppercase">
             Graduation Archive · 2026.12.30 09:00
           </span>
+          <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-gray-900">
+            HS: 6-8 final chapter
+          </h1>
 
-          <div className="space-y-2">
-            <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-gray-900">
-              HS: 6-8 final chapter
-            </h1>
-            <p className="text-xs sm:text-sm text-gray-500 leading-relaxed">
-              우리가 함께 채워온 6학년 8반의 모든 순간들.<br />
-              졸업식까지 남은 시간을 함께 기록해 보세요.
-            </p>
-          </div>
-
-          {/* 실시간 카운트다운 박스 */}
           {timeLeft.isFinished ? (
-            <div className="inline-block px-6 py-4 bg-emerald-600 text-white rounded-3xl shadow-sm">
-              <p className="text-sm sm:text-base font-black">🎓 6학년 8반 졸업을 진심으로 축하합니다!</p>
+            <div className="inline-block px-6 py-3 bg-emerald-600 text-white rounded-2xl shadow-sm">
+              <p className="text-sm font-black">🎓 6학년 8반 졸업을 진심으로 축하합니다!</p>
             </div>
           ) : (
-            <div className="grid grid-cols-4 gap-2 sm:gap-3 max-w-md mx-auto pt-1">
+            <div className="grid grid-cols-4 gap-2 max-w-md mx-auto">
               {[
                 { label: 'DAYS', value: timeLeft.days },
                 { label: 'HOURS', value: String(timeLeft.hours).padStart(2, '0') },
                 { label: 'MIN', value: String(timeLeft.minutes).padStart(2, '0') },
                 { label: 'SEC', value: String(timeLeft.seconds).padStart(2, '0') },
               ].map((item) => (
-                <div
-                  key={item.label}
-                  className="bg-gray-50 border border-gray-200 rounded-2xl py-3 px-2 shadow-2xs"
-                >
-                  <p className="text-xl sm:text-2xl font-black text-emerald-600 tabular-nums">
-                    {item.value}
-                  </p>
-                  <p className="text-[9.5px] font-bold text-gray-400 mt-0.5">{item.label}</p>
+                <div key={item.label} className="bg-gray-50 border border-gray-200 rounded-2xl py-2.5 px-2">
+                  <p className="text-lg sm:text-2xl font-black text-emerald-600 tabular-nums">{item.value}</p>
+                  <p className="text-[9px] font-bold text-gray-400">{item.label}</p>
                 </div>
               ))}
             </div>
           )}
 
-          <div className="flex items-center justify-center gap-2 pt-2">
-            <Link
-              href="/"
-              className="px-4 py-2 bg-gray-900 hover:bg-black text-white rounded-xl text-xs font-bold transition"
-            >
-              홈으로 돌아가기
+          <div className="flex items-center justify-center gap-2 pt-1">
+            <Link href="/" className="px-4 py-2 bg-gray-900 text-white rounded-xl text-xs font-bold">
+              홈으로
             </Link>
-            <Link
-              href="/dm"
-              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition"
-            >
+            <Link href="/dm" className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold">
               💬 반 채팅방(DM)
             </Link>
           </div>
         </div>
       </section>
 
-      <main className="max-w-3xl mx-auto px-4 mt-8 space-y-8">
-        {/* 1. 추억 타임라인 */}
-        <section className="bg-white border border-gray-200 rounded-3xl p-5 sm:p-6 shadow-2xs">
-          <h2 className="text-sm font-black text-gray-900 mb-4 flex items-center gap-1.5">
-            <span>📖</span>
-            <span>우리의 타임라인</span>
+      <main className="max-w-3xl mx-auto px-4 mt-6 space-y-6">
+        {/* 사람별 롤링페이퍼 선택 탭 */}
+        <section className="bg-white border border-gray-200 rounded-3xl p-4 sm:p-5 shadow-2xs space-y-3">
+          <h2 className="text-xs font-black text-gray-900 flex items-center gap-1.5">
+            <span>👥</span>
+            <span>누구의 롤링페이퍼를 볼까요?</span>
           </h2>
-          <div className="space-y-4 border-l-2 border-emerald-100 pl-4 ml-1">
-            {TIMELINE_EVENTS.map((item) => (
-              <div key={item.date} className="relative">
-                <span className="absolute -left-[21px] top-1 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-4 ring-white" />
-                <p className="text-[11px] font-extrabold text-emerald-600">{item.date}</p>
-                <h3 className="text-xs font-black text-gray-900 mt-0.5">{item.title}</h3>
-                <p className="text-[11.5px] text-gray-500 mt-0.5">{item.desc}</p>
-              </div>
-            ))}
+          <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pr-1">
+            {RECIPIENTS.map((item) => {
+              const isSelected = selectedRecipient === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSelectedRecipient(item.id)}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition border ${
+                    isSelected
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                      : item.isTeacher
+                      ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                      : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
           </div>
         </section>
 
-        {/* 2. 올라온 사진 모아보기 (갤러리) */}
-        {galleryPhotos.length > 0 && (
-          <section className="bg-white border border-gray-200 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4">
-            <h2 className="text-sm font-black text-gray-900 flex items-center justify-between">
-              <span className="flex items-center gap-1.5">
-                <span>📸</span>
-                <span>추억 사진첩</span>
-              </span>
-              <span className="text-[11px] font-bold text-gray-400">{galleryPhotos.length}장</span>
-            </h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {galleryPhotos.map((item) => (
-                <div
-                  key={item.id}
-                  onClick={() => setLightboxImage(item)}
-                  className="aspect-square rounded-2xl overflow-hidden bg-gray-100 border border-gray-200 cursor-pointer group relative"
-                >
-                  <img
-                    src={item.imageUrl}
-                    alt={item.author}
-                    className="w-full h-full object-cover group-hover:scale-105 transition duration-200"
-                  />
-                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-2">
-                    <p className="text-[10px] font-bold text-white truncate">{item.author}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* 3. 졸업 롤링페이퍼 & 사진 올리기 */}
+        {/* 선택된 사람의 롤링페이퍼 작성 & 목록 */}
         <section className="bg-white border border-gray-200 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-5">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-black text-gray-900 flex items-center gap-1.5">
               <span>✉️</span>
-              <span>졸업 롤링페이퍼</span>
+              <span>{currentRecipientInfo.label} 롤링페이퍼</span>
             </h2>
             <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full">
-              총 {messages.length}개
+              {messages.length}개
             </span>
           </div>
 
@@ -243,18 +358,12 @@ export default function FinalChapterPage() {
             <div className="flex items-center gap-2">
               <input
                 type="text"
-                placeholder="이름 (비우면 익명)"
+                placeholder="보내는 사람 (비우면 익명)"
                 value={author}
                 onChange={(e) => setAuthor(e.target.value)}
                 className="flex-1 min-w-0 h-9 px-3 bg-white border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-emerald-500"
               />
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handleImageChange}
-                className="hidden"
-              />
+              <input ref={fileInputRef} type="file" accept="image/*" onChange={handleImageChange} className="hidden" />
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -267,24 +376,19 @@ export default function FinalChapterPage() {
 
             <textarea
               rows={3}
-              placeholder="친구들에게 전하고 싶은 졸업 메시지나 추억을 남겨보세요."
+              placeholder={`${currentRecipientInfo.label}에게 전하고 싶은 한마디를 남겨보세요.`}
               value={text}
               onChange={(e) => setText(e.target.value)}
               className="w-full p-3 bg-white border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-emerald-500 resize-none"
             />
 
-            {/* 첨부 사진 미리보기 */}
             {previewImage && (
               <div className="relative inline-block">
-                <img
-                  src={previewImage}
-                  alt="미리보기"
-                  className="max-h-40 rounded-xl border border-gray-200 object-cover"
-                />
+                <img src={previewImage} alt="미리보기" className="max-h-40 rounded-xl border border-gray-200 object-cover" />
                 <button
                   type="button"
                   onClick={handleRemovePreview}
-                  className="absolute -top-2 -right-2 w-6 h-6 bg-gray-900 text-white rounded-full text-xs font-bold flex items-center justify-center shadow-md hover:bg-rose-600 transition"
+                  className="absolute -top-2 -right-2 w-6 h-6 bg-gray-900 text-white rounded-full text-xs font-bold flex items-center justify-center"
                 >
                   ✕
                 </button>
@@ -293,44 +397,69 @@ export default function FinalChapterPage() {
 
             <button
               type="submit"
-              disabled={!text.trim() && !previewImage}
+              disabled={(!text.trim() && !selectedFile) || submitting}
               className="w-full h-10 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-200 disabled:text-gray-400 text-white font-bold rounded-xl text-xs transition"
             >
-              롤링페이퍼 남기기
+              {submitting ? '저장 중...' : `${currentRecipientInfo.label}에게 남기기`}
             </button>
           </form>
 
-          {/* 메시지 카드 목록 */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            {messages.map((msg) => (
-              <div
-                key={msg.id}
-                className="p-4 bg-gray-50 border border-gray-100 rounded-2xl flex flex-col justify-between gap-3"
-              >
-                <div className="space-y-2.5">
-                  {msg.imageUrl && (
-                    <img
-                      src={msg.imageUrl}
-                      alt={`${msg.author}님이 올린 사진`}
-                      onClick={() => setLightboxImage(msg)}
-                      className="w-full max-h-48 object-cover rounded-xl border border-gray-200 cursor-pointer hover:opacity-95 transition"
-                    />
-                  )}
-                  {msg.text && (
-                    <p className="text-xs text-gray-800 leading-relaxed whitespace-pre-wrap">
-                      {msg.text}
-                    </p>
-                  )}
+          {loadingMsgs ? (
+            <div className="py-10 text-center text-xs text-gray-400 font-bold">불러오는 중...</div>
+          ) : messages.length === 0 ? (
+            <div className="py-10 text-center text-xs text-gray-400">
+              아직 남겨진 롤링페이퍼가 없습니다. 첫 번째 메시지를 남겨보세요!
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              {messages.map((msg) => (
+                <div key={msg.id} className="p-4 bg-gray-50 border border-gray-100 rounded-2xl flex flex-col justify-between gap-3">
+                  <div className="space-y-2.5">
+                    {msg.image_url && (
+                      <img
+                        src={msg.image_url}
+                        alt={msg.author}
+                        loading="lazy"
+                        onClick={() => setLightboxImage(msg)}
+                        className="w-full max-h-48 object-cover rounded-xl border border-gray-200 cursor-pointer hover:opacity-95 transition"
+                      />
+                    )}
+                    {msg.text && (
+                      <p className="text-xs text-gray-800 leading-relaxed whitespace-pre-wrap">{msg.text}</p>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between pt-2 border-t border-gray-200/70">
+                    <span className="text-[10px] font-semibold text-gray-400">
+                      {new Date(msg.created_at).toLocaleDateString('ko-KR')}
+                    </span>
+                    <span className="text-[11px] font-bold text-gray-700">— {msg.author}</span>
+                  </div>
                 </div>
-
-                <div className="flex items-center justify-between pt-2 border-t border-gray-200/70">
-                  <span className="text-[10px] font-semibold text-gray-400">{msg.createdAt}</span>
-                  <span className="text-[11px] font-bold text-gray-700">— {msg.author}</span>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
+
+        {/* 이 페이지의 사진 모아보기 */}
+        {galleryPhotos.length > 0 && (
+          <section className="bg-white border border-gray-200 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-3">
+            <h2 className="text-sm font-black text-gray-900 flex items-center justify-between">
+              <span>📸 {currentRecipientInfo.label} 사진첩</span>
+              <span className="text-[11px] font-bold text-gray-400">{galleryPhotos.length}장</span>
+            </h2>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {galleryPhotos.map((item) => (
+                <div
+                  key={item.id}
+                  onClick={() => setLightboxImage(item)}
+                  className="aspect-square rounded-2xl overflow-hidden bg-gray-100 border border-gray-200 cursor-pointer relative"
+                >
+                  <img src={item.image_url} alt={item.author} loading="lazy" className="w-full h-full object-cover" />
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </main>
 
       {/* 사진 크게 보기 모달 */}
@@ -339,23 +468,12 @@ export default function FinalChapterPage() {
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setLightboxImage(null)}
         >
-          <div
-            className="max-w-lg w-full bg-white rounded-3xl overflow-hidden shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <img
-              src={lightboxImage.imageUrl}
-              alt={lightboxImage.author}
-              className="w-full max-h-[65vh] object-contain bg-black"
-            />
+          <div className="max-w-lg w-full bg-white rounded-3xl overflow-hidden shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <img src={lightboxImage.image_url} alt={lightboxImage.author} className="w-full max-h-[65vh] object-contain bg-black" />
             <div className="p-4 space-y-1.5">
-              {lightboxImage.text && (
-                <p className="text-xs text-gray-800 whitespace-pre-wrap">{lightboxImage.text}</p>
-              )}
+              {lightboxImage.text && <p className="text-xs text-gray-800 whitespace-pre-wrap">{lightboxImage.text}</p>}
               <div className="flex items-center justify-between pt-1">
-                <span className="text-[11px] font-bold text-gray-500">
-                  — {lightboxImage.author} ({lightboxImage.createdAt})
-                </span>
+                <span className="text-[11px] font-bold text-gray-500">— {lightboxImage.author}</span>
                 <button
                   type="button"
                   onClick={() => setLightboxImage(null)}
