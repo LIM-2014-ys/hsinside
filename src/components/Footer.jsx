@@ -20,7 +20,7 @@ export default function Footer() {
             </p>
           </div>
 
-          <div className="flex items-center gap-3 text-[11px] font-semibold text-gray-600">
+          <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-gray-600">
             <Link href="/" className="hover:text-blue-600 transition">
               홈으로
             </Link>
@@ -28,10 +28,18 @@ export default function Footer() {
             <Link href="/gallery-request" className="hover:text-blue-600 transition">
               갤러리 신청
             </Link>
+            <span>·</span>
+            <Link
+              href="/final-chapter"
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-full text-[11px] font-black transition"
+            >
+              <span>🎓</span>
+              <span>HS: 6-8 final chapter</span>
+            </Link>
           </div>
         </div>
 
-        {/* 중단: 방침 모음 링크 바 (커뮤니티 가이드라인 ➔ 개인정보 국외 이전 교체) */}
+        {/* 중단: 방침 모음 링크 바 */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-3 border-t border-gray-100 text-[11px]">
           <button
             type="button"
@@ -162,7 +170,7 @@ export default function Footer() {
                 </div>
               )}
 
-              {/* 2. 개인정보 처리방침 (파기 기한 및 방법 상세 강화) */}
+              {/* 2. 개인정보 처리방침 */}
               {activeModal === 'privacy' && (
                 <div className="space-y-3">
                   <section className="space-y-1">
@@ -176,13 +184,13 @@ export default function Footer() {
                     <p>회사는 원칙적으로 개인정보 수집 및 이용목적이 달성된 후에는 해당 정보를 지체 없이 파기합니다. 단, 다음 사유에 대해서는 명시한 기간 동안 보관 후 시스템에서 자동으로 파기됩니다:</p>
                     <div className="p-3 bg-gray-50 rounded-2xl border border-gray-100 text-[11px] space-y-1.5 my-2">
                       <p className="font-bold text-gray-800">
-                        • 회원 탈퇴 시: <span className="text-rose-600 font-extrabold">회원 탈퇴 즉시 수집된 모든 개인정보 지체 없이 완전히 삭제/파기</span>
+                        - 회원 탈퇴 시: <span className="text-rose-600 font-extrabold">회원 탈퇴 즉시 수집된 모든 개인정보 지체 없이 완전히 삭제/파기</span>
                       </p>
                       <p className="font-bold text-gray-800">
-                        • 서비스 접속 기록 (통신비밀보호법): <span className="text-blue-600 font-extrabold">보관 후 3개월 뒤 시스템 자동 파기</span>
+                        - 서비스 접속 기록 (통신비밀보호법): <span className="text-blue-600 font-extrabold">보관 후 3개월 뒤 시스템 자동 파기</span>
                       </p>
                       <p className="font-bold text-gray-800">
-                        • 부정 이용 및 징계 기록 (명예훼손/도배 방지): <span className="text-amber-600 font-extrabold">보관 후 1년 뒤 시스템 자동 파기</span>
+                        - 부정 이용 및 징계 기록 (명예훼손/도배 방지): <span className="text-amber-600 font-extrabold">보관 후 1년 뒤 시스템 자동 파기</span>
                       </p>
                     </div>
                   </section>
@@ -204,7 +212,7 @@ export default function Footer() {
                 </div>
               )}
 
-              {/* 3. 개인정보 국외 이전 전문 (커뮤니티 가이드라인 위치에 대체) */}
+              {/* 3. 개인정보 국외 이전 */}
               {activeModal === 'overseas' && (
                 <div className="space-y-3">
                   <section className="space-y-1">
